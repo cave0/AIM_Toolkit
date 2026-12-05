@@ -83,6 +83,7 @@ def main() -> int:
     require(service, r"sync_deadline_tick\s*=\s*mode\s*==\s*SYNC_MODE_SLEEP\s*\?\s*GetTickCount64\(\)\s*\+\s*SYNC_SLEEP_BUDGET_MS\s*:\s*0", "suspend sync has a bounded traversal target")
     require(ui, r"ID_CHECK13", "Data tab exposes suspend synchronization option")
     require(ui, r"IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*<<\s*4", "suspend synchronization option persists in profile flags")
+    require(ui, r"sync_active\s*=\s*\(sync_flags\s*\|\|\s*IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*\|\|\s*sync_interval\)\s*&&\s*image_file\[0\]", "sleep-only profiles can configure copy policies")
     require(sync_notes, r"destination-only entries untouched", "documented prune-after-success semantics")
     require(sync_notes, r"best-effort synchronization on `PBT_APMSUSPEND`", "documented suspend synchronization policy")
     require(sync_notes, r"approximately two seconds", "documented operating-system suspend notification limit")
