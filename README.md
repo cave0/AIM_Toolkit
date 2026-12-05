@@ -11,37 +11,59 @@ Windows x64 source tree for AIM Toolkit (Arsenal Image Mounter Toolkit), based o
 - `inc` — shared headers, including telemetry/control protocol version 3.
 - `DEVELOPMENT_NOTES_*.md` — implementation notes for monitoring, persistence, NUMA placement, and live resizing.
 
-The Phase 4 change adds online growth for a narrow supported configuration: AIM-created dynamic RAM disks with one MBR partition formatted as NTFS. It does not support image-backed disks, GPT, multiple partitions, non-NTFS filesystems, or shrinking. Read `DEVELOPMENT_NOTES_PHASE4_RESIZE.md` before testing or deploying it.
+Phase 4 supports online growth only for AIM-created dynamic RAM disks with one MBR partition formatted as NTFS. It does not support image-backed disks, GPT, multiple partitions, non-NTFS filesystems, or shrinking. Read `DEVELOPMENT_NOTES_PHASE4_RESIZE.md` before testing or deploying it.
 
 ## Build
 
-The component build scripts expect the 64-bit **MSVCRT** MinGW-w64 MCF toolchain in a `mingw64` directory at the root of the source drive. The supplied `readme.txt` identifies MinGW-w64 16.0.1 and provides the original toolchain download.
+### GitHub Actions
 
-On Windows, extract that toolchain so the directory layout is `X:\mingw64\bin\gcc.exe`, where `X:` is the same drive as this checkout. Then run:
+`.github/workflows/windows-ci.yml` runs on pushes, pull requests, and manual dispatch. It:
+
+1. Runs source-contract tests for the shared telemetry ABI and resize control path.
+2. Installs the MSYS2 **MINGW64** toolchain, which targets 64-bit Windows and links against the MSVCRT runtime.
+3. Builds all six toolkit executables and verifies that they are x64 PE files.
+4. Verifies the Win10 x64 driver catalog and checks that the catalog covers the supplied INF and driver payload.
+5. Creates the Windows 10 x64 `files.cab` installer payload and a ZIP containing that cabinet and `install.bat`.
+6. Publishes the executables and release package as a workflow artifact.
+
+The CI build now uses the MSYS2 MINGW64 distribution rather than downloading the original GCC-MCF archive from gcc-mcf.lhmouse.com. The hosted runner's previous download attempt received a Cloudflare challenge page. MINGW64 is selected because this project targets the MSVCRT runtime. This is not the exact original MCF-thread-model compiler distribution; a successful CI build will establish build compatibility with the selected MSVCRT toolchain, not binary equivalence to the original toolchain.
+
+See the latest [GitHub Actions runs](https://github.com/cave0/AIM_Toolkit/actions).
+
+### Local build with the original project toolchain
+
+The original project scripts support the 64-bit MSVCRT MinGW-w64 MCF toolchain. The supplied `readme.txt` identifies the MinGW-w64 16.0.1 package at [GCC-MCF](https://gcc-mcf.lhmouse.com/).
+
+Extract it so the directory layout is `X:\mingw64\bin\gcc.exe`, where `X:` is the same drive as the source checkout, then run:
 
 ```bat
 comp_all.bat
 ```
 
-The individual component scripts are in each component directory. The CI build uses the same pinned 16.0.1 x64 MSVCRT toolchain referenced by the supplied project README and invokes those scripts through `scripts/build-windows.ps1`.
+The individual component build scripts are in each component directory.
 
-## GitHub Actions
+## Driver dependency and release layout
 
-`.github/workflows/windows-ci.yml` runs on pushes, pull requests, and manual dispatch. It:
+The repository includes a **Windows 10 x64 runtime driver package** and the required user-mode AIM dependencies under `files/`. The installer cabinet is intentionally restricted to Windows 10 x64; the former Windows 7, 8, and 8.1 cabinet entries were removed because those driver packages are not present in this repository.
 
-1. Runs source-contract checks for the shared telemetry ABI and the Phase 4 control path.
-2. Downloads the project-specified x64 MSVCRT compiler, builds all six executables, and verifies that each output is a 64-bit Windows PE image.
-3. Publishes the executables as a workflow artifact.
+The supplied package includes:
 
-These checks are not a substitute for runtime testing of a kernel-backed RAM disk. The hosted build job does not install the Arsenal Image Mounter driver or perform live disk resizing. That requires a dedicated Windows 10 x64 test machine with the matching signed driver and the runtime test matrix in `DEVELOPMENT_NOTES_PHASE4_RESIZE.md`.
+- `files/aimapi.dll`, `files/aim_ll.exe`, and `files/aim_cli.exe`.
+- `files/driver/Win10/phdskmnt.inf` and `phdskmnt.cat`.
+- `files/driver/Win10/x64/` with `phdskmnt.sys`, `aimwrfltr.sys`, `awealloc.sys`, `deviodrv.sys`, `deviosvc.exe`, and `VhdAccess.sys`.
 
-## Driver dependency
+The CI checks the catalog signature using the Windows SDK SignTool kernel-mode policy and verifies the package members against that catalog. This validates the package cryptographically on the hosted runner; it does not prove that Windows 10 will load the driver on a target machine, because that also depends on the target OS build, Secure Boot, signing policy, and driver installation state.
 
-The toolkit source references the Arsenal Image Mounter API. The driver source and driver package are maintained separately by the Arsenal Image Mounter project; see the dependency information in `readme.txt`. This repository does not claim to build or sign the kernel driver.
+The driver source and driver release package are maintained upstream by [ArsenalRecon/Arsenal-Image-Mounter](https://github.com/ArsenalRecon/Arsenal-Image-Mounter). This repository packages the supplied Win10 x64 driver binaries; it does not build or re-sign the kernel driver.
 
-## Release packaging
+## Release artifacts
 
-`make_release.bat` also expects the Arsenal Image Mounter driver package and command-line tools in the `files` directory, and 7-Zip. The CI workflow intentionally builds the six toolkit executables only; it does not create a redistributable installer package.
+The CI packaging script creates:
+
+- `out/release/files.cab` — cabinet payload.
+- `out/release/AIMtkYYYYMMDD.zip` — folder containing `install.bat` and `files.cab`.
+
+The ZIP and all six built executables are uploaded as the `AIM-Toolkit-Windows10-x64` workflow artifact. The hosted CI runner builds and packages files but does not load the driver or perform live RAM-disk resizing. That requires a dedicated Windows 10 x64 test machine with the matching driver installed and the runtime test matrix in `DEVELOPMENT_NOTES_PHASE4_RESIZE.md`.
 
 ## Licensing
 

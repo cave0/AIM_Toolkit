@@ -1,4 +1,4 @@
-name: Windows x64 build and source tests
+name: Windows x64 build, package, and driver checks
 
 on:
   push:
@@ -24,36 +24,33 @@ jobs:
       - name: Verify source contracts
         run: python scripts/verify-source-contracts.py
 
-  windows-x64-build:
-    name: Build Windows x64 executables
+  windows-x64-build-and-package:
+    name: Build and package Windows 10 x64
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Download project-pinned MSVCRT MinGW-w64 toolchain
+      - name: Set up MSYS2 MINGW64 (MSVCRT) toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          location: C:\msys64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+
+      - name: Verify toolchain location
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $archive = Join-Path $env:RUNNER_TEMP 'mingw-w64-gcc-mcf-20260407-x64-msvcrt.7z'
-          $extractRoot = Join-Path $env:RUNNER_TEMP 'aimtk-mingw'
-          $url = 'https://gcc-mcf.lhmouse.com/mingw-w64-gcc-mcf_20260407_16.0.1_x64-msvcrt_b304836ad7043432a828f2e09e66bd9265097435.7z'
-          Invoke-WebRequest -Uri $url -OutFile $archive
-
-          $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-          if (-not (Test-Path -LiteralPath $sevenZip)) {
-            throw "7-Zip was not found at the expected GitHub runner path: $sevenZip"
-          }
-          New-Item -ItemType Directory -Path $extractRoot -Force | Out-Null
-          & $sevenZip x $archive "-o$extractRoot" -y
-          if ($LASTEXITCODE -ne 0) {
-            throw "7-Zip extraction failed with exit code $LASTEXITCODE."
-          }
-
-          $mingwRoot = Join-Path $extractRoot 'mingw64'
-          if (-not (Test-Path -LiteralPath (Join-Path $mingwRoot 'bin\gcc.exe'))) {
-            throw "Expected toolchain layout was not found under $extractRoot."
+          $mingwRoot = 'C:\msys64\mingw64'
+          foreach ($tool in @('gcc.exe', 'windres.exe', 'objdump.exe')) {
+            $path = Join-Path $mingwRoot "bin\$tool"
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing toolchain component: $path"
+            }
           }
           "AIMTK_MINGW_ROOT=$mingwRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -61,10 +58,20 @@ jobs:
         shell: pwsh
         run: ./scripts/build-windows.ps1
 
-      - name: Upload Windows x64 build artifacts
+      - name: Verify Windows 10 x64 driver catalog and members
+        shell: pwsh
+        run: ./scripts/verify-driver-package.ps1
+
+      - name: Generate CAB installer and ZIP release
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Upload Windows x64 build and release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AIM-Toolkit-windows-x64
-          path: out/windows-x64/*.exe
+          name: AIM-Toolkit-Windows10-x64
+          path: |
+            out/windows-x64/*.exe
+            out/release/*
           if-no-files-found: error
           retention-days: 14
