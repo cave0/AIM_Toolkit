@@ -1189,8 +1189,12 @@ static DWORD __stdcall mem_clean(LPVOID lpParam)
 	__int64 prev_diff = 0, new_diff;
 	ULONGLONG free_bytes, total_bytes;
 	WCHAR path_letter[] = L"\\\\.\\ :";
-	WCHAR file_name[MAX_PATH + 20], *mount_point;
-	HANDLE h_vol;
+	WCHAR file_name[MAX_PATH + 20], volume_path[MAX_PATH + 1], *mount_point;
+	HANDLE h_vol, mount_handle;
+	REPARSE_DATA_BUFFER *mount_reparse;
+	USHORT substitute_offset, substitute_length;
+	SIZE_T reparse_payload, volume_chars;
+	DWORD reparse_bytes;
 	IO_STATUS_BLOCK iosb;
 	FILE_FS_SIZE_INFORMATION size_inf;
 	USHORT compress = COMPRESSION_FORMAT_NONE;
@@ -1204,9 +1208,53 @@ static DWORD __stdcall mem_clean(LPVOID lpParam)
 	_Bool not_timer, dir_mount_point;
 
 	file_name[_countof(file_name) - 1] = 0;
-	if ((dir_mount_point = *(long*)(drive_arg + 1) != ':'))
-		mount_point = ((REPARSE_DATA_BUFFER*)file_name)->MountPointReparseBuffer.PathBuffer;
-	else {
+	if ((dir_mount_point = *(long*)(drive_arg + 1) != ':')) {
+		/* Cleanup is optional. Never parse or use an unverified mount-point
+		   reparse buffer: a failed query must not turn uninitialized lengths
+		   into an out-of-bounds stack access. */
+		mount_handle = CreateFileW(drive_arg, 0,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+		if (mount_handle == INVALID_HANDLE_VALUE) return 0;
+		reparse_bytes = 0;
+		if (!DeviceIoControl(mount_handle, FSCTL_GET_REPARSE_POINT, NULL, 0,
+			file_name, sizeof(file_name) - sizeof(WCHAR), &reparse_bytes, NULL)) {
+			CloseHandle(mount_handle);
+			return 0;
+		}
+		CloseHandle(mount_handle);
+
+		mount_reparse = (REPARSE_DATA_BUFFER*)file_name;
+		if (reparse_bytes < FIELD_OFFSET(REPARSE_DATA_BUFFER, MountPointReparseBuffer.PathBuffer) ||
+			mount_reparse->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT ||
+			mount_reparse->ReparseDataLength < 8 ||
+			reparse_bytes < sizeof(ULONG) + sizeof(USHORT) * 2 + mount_reparse->ReparseDataLength)
+			return 0;
+
+		substitute_offset = mount_reparse->MountPointReparseBuffer.SubstituteNameOffset;
+		substitute_length = mount_reparse->MountPointReparseBuffer.SubstituteNameLength;
+		reparse_payload = mount_reparse->ReparseDataLength - 8;
+		if ((substitute_offset % sizeof(WCHAR)) || !substitute_length ||
+			(substitute_length % sizeof(WCHAR)) ||
+			substitute_offset > reparse_payload ||
+			substitute_length > reparse_payload - substitute_offset ||
+			FIELD_OFFSET(REPARSE_DATA_BUFFER, MountPointReparseBuffer.PathBuffer) +
+				(SIZE_T)substitute_offset + substitute_length > reparse_bytes ||
+			substitute_length >= sizeof(volume_path))
+			return 0;
+
+		CopyMemory(volume_path,
+			(BYTE*)mount_reparse->MountPointReparseBuffer.PathBuffer + substitute_offset,
+			substitute_length);
+		volume_chars = substitute_length / sizeof(WCHAR);
+		volume_path[volume_chars] = 0;
+		if (volume_chars <= 11 || _wcsnicmp(volume_path, L"\\??\\Volume{", 11))
+			return 0;
+		if (volume_path[volume_chars - 1] == L'\\')
+			volume_path[--volume_chars] = 0;
+		if (volume_chars <= 11) return 0;
+		mount_point = volume_path;
+	} else {
 		path_letter[4] = drive_arg[0];
 		mount_point = path_letter;
 	}
