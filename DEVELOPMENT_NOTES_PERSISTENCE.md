@@ -34,7 +34,7 @@
 - Checks the source file's size and last-write/change timestamps before commit. For Archive-attribute mode, it clears the source Archive bit only after a successful copy and a second stability check.
 - Counts bytes from the BackupWrite stream, including streams/metadata handled by BackupRead/BackupWrite; this is not necessarily the same as the main data-stream length.
 - Uses best-effort cleanup for a temporary file if an operation fails. An abrupt process termination or power loss can leave a `.~aimtk-sync-...tmp` sibling behind; no broad automatic orphan purge is performed.
-- Fixes deletion-scan error handling so access-denied and other source-query errors do not get treated as proof that a destination entry is stale.
+- The deletion scanner treats access-denied and other unexpected source-query failures as unknown state: it records the error and preserves the corresponding destination entry. Only explicit file/path-not-found results are treated as proof that a destination entry is stale.
 
 ### `RamDiskUI/RamDiskUI.c`
 
@@ -57,7 +57,7 @@
 ## Synchronization semantics and limitations
 
 1. The updates provide **per-file atomic replacement**, not a whole-directory or whole-image transaction. If a run fails halfway through, previously completed file replacements remain committed.
-2. The existing deletion/pruning scan is still performed before the copy scan when the existing “delete removed data” and Archive-related flags are both enabled. Therefore, a later copy failure does not roll back earlier deletions. Back up important data before enabling deletion synchronization.
+2. When the existing “delete removed data” and Archive-related flags are both enabled, the service performs the copy traversal first and runs the deletion/pruning scan only if that disk's full copy traversal completed without recorded errors. A failed copy therefore leaves destination-only entries untouched. During pruning, unexpected source-query failures (including access denied) are treated as unknown state; the corresponding destination entry is preserved and the sync is reported as failed. Only explicit file/path-not-found results authorize deletion. This is not a whole-directory transaction: successful per-file replacements completed before a later copy error remain committed, and a failure during the pruning pass can still leave a partial deletion set. Back up important data before enabling deletion synchronization.
 3. Archive-attribute incremental synchronization is file-level. It is not block-level, sector-level, or a transactional differencing-image format.
 4. Periodic synchronization is a scheduled full traversal that uses the existing Archive-attribute option when enabled. It does not implement journal-based change tracking.
 5. Synchronization before sleep or hibernation is not added in this increment.
@@ -78,7 +78,7 @@
 6. Test source file changing during a copy; expect an error and an Archive bit left set for retry.
 7. Test a locked destination, access denied, full destination volume, missing image, wrong source volume, and an image-unmount failure.
 8. Test interruption by terminating a test synchronization process; on the next service start, confirm a stale `RUNNING` record is marked failed/interrupted.
-9. Test the delete-removed-data option only with disposable source/destination trees. Confirm that the documented deletion-before-copy limitation is understood.
+9. Test the delete-removed-data option with disposable source/destination trees. Inject a copy failure (for example, destination volume full) and verify that no destination-only entries are pruned during that run. Inject a source-query access-denied error during pruning and verify that the affected destination entry and subtree are preserved while the sync reports failure. Then run a clean synchronization and verify that entries confirmed missing are removed. Remember that per-file replacements and a pruning pass are not a single whole-directory transaction.
 10. Verify all registry status values and compare copied files, alternate streams, timestamps, ACLs, and file attributes against the expected source state.
 11. Repeat with mount-point profiles as well as drive-letter profiles.
 

@@ -392,10 +392,15 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 		memcpy(&path_dest[index_dest], entry.cFileName, name_size * sizeof(WCHAR));
 		source_attrib = GetFileAttributesW(path_source);
 		source_error = source_attrib == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+		/* INVALID_FILE_ATTRIBUTES is 0xFFFFFFFF; never inspect its attribute
+		   bits. A failed query is unknown state, not proof that the source
+		   entry is missing or a reparse point. Preserve the destination entry. */
 		if (source_attrib == INVALID_FILE_ATTRIBUTES && source_error != ERROR_PATH_NOT_FOUND &&
-			source_error != ERROR_FILE_NOT_FOUND) set_sync_error(source_error);
-		source_exist = source_attrib != INVALID_FILE_ATTRIBUTES ||
-			(source_error != ERROR_PATH_NOT_FOUND && source_error != ERROR_FILE_NOT_FOUND);
+			source_error != ERROR_FILE_NOT_FOUND) {
+			set_sync_error(source_error);
+			continue;
+		}
+		source_exist = source_attrib != INVALID_FILE_ATTRIBUTES;
 		if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
 			if (entry.cFileName[0] == '.' && (!entry.cFileName[1] || (entry.cFileName[1] == '.' && !entry.cFileName[2]))) continue;
 			i = 0;
@@ -684,8 +689,11 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		j = lstrlenW(path_dest);
 		base_dest = path_dest + j;
 
-		if ((flags & 0x0c) == 0x0c) scan_dir_delete(i, j, FALSE);
 		scan_dir_copy(i, j);
+		/* Pruning is destructive. Do not remove destination-only entries unless
+		   the complete source traversal and every file replacement succeeded. */
+		if ((flags & 0x0c) == 0x0c && sync_error_count == 0)
+			scan_dir_delete(i, j, FALSE);
 
 		if (mounted_image) {
 			if (!ImScsiRemoveDeviceByMountPoint(NULL, temp_letter))
