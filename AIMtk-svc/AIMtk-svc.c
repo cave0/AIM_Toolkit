@@ -34,6 +34,8 @@ static ULONGLONG sync_files_copied, sync_bytes_copied, sync_files_deleted;
 static DWORD sync_first_error, sync_error_count;
 static BOOL sync_any_error;
 static volatile LONG shutdown_started;
+static HANDLE sleep_sync_done_event;
+static volatile LONG sleep_sync_active;
 static ULONGLONG sync_deadline_tick;
 static BOOL sync_deadline_reported;
 
@@ -838,6 +840,14 @@ static void recover_interrupted_syncs(void)
 	CloseHandle(mutex);
 }
 
+static DWORD WINAPI sleep_sync_thread(LPVOID lpParam)
+{
+	save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+	InterlockedExchange(&sleep_sync_active, 0);
+	if (sleep_sync_done_event) SetEvent(sleep_sync_done_event);
+	return 0;
+}
+
 static DWORD WINAPI periodic_sync_thread(LPVOID lpParam)
 {
 	while (!InterlockedCompareExchange(&shutdown_started, 0, 0) &&
@@ -870,10 +880,21 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 		}
 
 		case SERVICE_CONTROL_POWEREVENT:
-			if (dwEventType == PBT_APMSUSPEND &&
-				!InterlockedCompareExchange(&shutdown_started, 0, 0))
-				save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+		{
+			HANDLE thread;
+			if (dwEventType == PBT_APMSUSPEND && sleep_sync_done_event &&
+				!InterlockedCompareExchange(&shutdown_started, 0, 0) &&
+				InterlockedCompareExchange(&sleep_sync_active, 1, 0) == 0) {
+				ResetEvent(sleep_sync_done_event);
+				thread = CreateThread(NULL, 0, sleep_sync_thread, NULL, 0, NULL);
+				if (thread) CloseHandle(thread);
+				else {
+					InterlockedExchange(&sleep_sync_active, 0);
+					SetEvent(sleep_sync_done_event);
+				}
+			}
 			return NO_ERROR;
+		}
 
 		case SERVICE_CONTROL_STOP:
 			SetEvent(stop_event);
@@ -899,6 +920,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		WaitForSingleObject(periodic_thread, INFINITE);
 		CloseHandle(periodic_thread);
 	}
+	if (sleep_sync_done_event) WaitForSingleObject(sleep_sync_done_event, INFINITE);
 	SvcStatus.dwCurrentState = SERVICE_STOPPED;
 	SetServiceStatus(SvcStatusHandle, &SvcStatus);
 }
@@ -916,8 +938,13 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 		exit_code = save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_MANUAL);
 	else {
 		stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
-		if (stop_event) StartServiceCtrlDispatcher(DispatchTable);
-		else exit_code = GetLastError();
+		sleep_sync_done_event = CreateEvent(NULL, TRUE, TRUE, NULL);
+		if (stop_event && sleep_sync_done_event) StartServiceCtrlDispatcher(DispatchTable);
+		else {
+			exit_code = GetLastError();
+			if (stop_event) CloseHandle(stop_event);
+			if (sleep_sync_done_event) CloseHandle(sleep_sync_done_event);
+		}
 	}
 
 	ExitProcess(exit_code);
