@@ -84,7 +84,7 @@ def main() -> int:
     require(ui, r"ID_CHECK13", "Data tab exposes suspend synchronization option")
     require(ui, r"IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*<<\s*4", "suspend synchronization option persists in profile flags")
     require(sync_notes, r"destination-only entries untouched", "documented prune-after-success semantics")
-    require(sync_notes, r"best-effort synchronization before sleep/hibernation", "documented suspend synchronization policy")
+    require(sync_notes, r"best-effort synchronization on `PBT_APMSUSPEND`", "documented suspend synchronization policy")
     require(sync_notes, r"approximately two seconds", "documented operating-system suspend notification limit")
     require(sync_notes, r"critical suspensions can occur without a prior notification", "documented critical-suspend limitation")
     require(sync_notes, r"worker may be suspended mid-run and continue after resume", "documented asynchronous suspend-worker limitation")
