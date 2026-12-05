@@ -389,9 +389,10 @@ cleanup:
 static void monitor_update_dialog(HWND hDlg)
 {
     AIMTK_RAMDISK_TELEMETRY snapshot;
-    WCHAR text[64], numa_text[80];
+    WCHAR text[160], numa_text[80];
     ULONGLONG now, elapsed, read_delta, write_delta, age;
     const WCHAR *status, *method, *reclamation;
+    BOOL resize_enabled;
 
     if (!monitor_view && !monitor_open_mapping()) {
         SetDlgItemText(hDlg, ID_MON_TARGET, monitor_path[0] ? monitor_path : L"(not selected)");
@@ -430,12 +431,18 @@ static void monitor_update_dialog(HWND hDlg)
     else if (snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING)
         status = L"Running";
     else if (snapshot.state == AIMTK_TELEMETRY_STATE_FAILED)
-        status = L"Mount failed";
+        status = L"RamDyn reported a critical memory/I/O error";
     else
         status = L"Initializing";
     SetDlgItemText(hDlg, ID_MON_STATUS, status);
-    EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_MB), snapshot.resize_supported && snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING);
-    EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_GO), snapshot.resize_supported && snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING);
+    resize_enabled = snapshot.resize_supported &&
+        snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING &&
+        age <= 2500 &&
+        snapshot.resize_status != AIMTK_RESIZE_STATUS_PARTIAL &&
+        snapshot.resize_status != AIMTK_RESIZE_STATUS_PENDING &&
+        snapshot.resize_status != AIMTK_RESIZE_STATUS_IN_PROGRESS;
+    EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_MB), resize_enabled);
+    EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_GO), resize_enabled);
     if (snapshot.resize_status == AIMTK_RESIZE_STATUS_PENDING)
         SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize request queued");
     else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_IN_PROGRESS)
@@ -443,7 +450,9 @@ static void monitor_update_dialog(HWND hDlg)
     else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_SUCCEEDED)
         SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize completed");
     else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_PARTIAL) {
-        _snwprintf(text, _countof(text) - 1, L"Disk extended; later step failed (%lu)", snapshot.resize_error);
+        _snwprintf(text, _countof(text) - 1,
+            L"Partial resize (error %lu). Further growth is disabled; recover the disk/partition/NTFS layout before proceeding.",
+            snapshot.resize_error);
         text[_countof(text) - 1] = 0;
         SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, text);
     } else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_FAILED) {

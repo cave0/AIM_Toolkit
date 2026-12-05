@@ -71,6 +71,7 @@ static volatile LONG64 data_amount;
 static volatile LONG64 read_bytes_total, write_bytes_total;
 static volatile LONG64 trim_reclaimed_bytes, other_released_bytes, peak_allocated_bytes;
 static volatile LONG64 allocation_failures, low_memory_warnings;
+static volatile LONG awe_io_failed;
 static volatile LONG telemetry_state = AIMTK_TELEMETRY_STATE_INITIALIZING;
 static HANDLE telemetry_mapping;
 static AIMTK_RAMDISK_TELEMETRY *telemetry_view;
@@ -142,6 +143,49 @@ static void telemetry_update_peak(void)
     }
 }
 
+/* Treat uncertain AWE page ownership as a fatal RAM-disk I/O state. */
+static void awe_mark_failed(void)
+{
+    InterlockedExchange(&awe_io_failed, 1);
+    InterlockedExchange(&telemetry_state, AIMTK_TELEMETRY_STATE_FAILED);
+}
+
+static BOOL awe_map_pages(ULONG_PTR page_count, ULONG_PTR *pfn_ptr)
+{
+    DWORD error;
+
+    if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+        SetLastError(ERROR_IO_DEVICE);
+        return FALSE;
+    }
+    if (MapUserPhysicalPages(virtual_mem_ptr, page_count, pfn_ptr))
+        return TRUE;
+
+    error = GetLastError();
+    awe_mark_failed();
+    SetLastError(error ? error : ERROR_GEN_FAILURE);
+    return FALSE;
+}
+
+static BOOL awe_free_pages(ULONG_PTR *page_count, ULONG_PTR *pfn_ptr)
+{
+    ULONG_PTR requested_pages = *page_count;
+    DWORD error;
+
+    if (!FreeUserPhysicalPages(current_process, page_count, pfn_ptr)) {
+        error = GetLastError();
+        awe_mark_failed();
+        SetLastError(error ? error : ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+    if (*page_count != requested_pages) {
+        awe_mark_failed();
+        SetLastError(ERROR_PARTIAL_COPY);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOL numa_node_exists(DWORD node)
 {
 	ULONGLONG available_bytes;
@@ -205,7 +249,7 @@ static BOOL try_allocate_awe_node(DWORD node, ULONG_PTR requested_pages, ULONG_P
 	if (allocated_pages == requested_pages)
 		return TRUE;
 	if (allocated_pages)
-		FreeUserPhysicalPages(current_process, &allocated_pages, pfn_ptr);
+		awe_free_pages(&allocated_pages, pfn_ptr);
 	return FALSE;
 }
 
@@ -217,6 +261,11 @@ static BOOL allocate_awe_pages(ULONG_PTR *allocated_pages, ULONG_PTR *pfn_ptr)
 	ULONG highest_node, node;
 	DWORD preferred_node = 0xFFFFFFFFUL;
 	ULONG_PTR requested_pages = *allocated_pages;
+	if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+		SetLastError(ERROR_IO_DEVICE);
+		*allocated_pages = 0;
+		return FALSE;
+	}
 	if (numa_preferred_node == AIMTK_NUMA_NODE_DEFAULT)
 		return AllocateUserPhysicalPages(current_process, allocated_pages, pfn_ptr);
 	if (numa_preferred_node == AIMTK_NUMA_NODE_AUTO)
@@ -227,12 +276,22 @@ static BOOL allocate_awe_pages(ULONG_PTR *allocated_pages, ULONG_PTR *pfn_ptr)
 		*allocated_pages = requested_pages;
 		return TRUE;
 	}
+	if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+		*allocated_pages = 0;
+		SetLastError(ERROR_IO_DEVICE);
+		return FALSE;
+	}
 	if (GetNumaHighestNodeNumber(&highest_node)) {
 		for (node = 0; node <= highest_node && node <= 0xFFFFUL; node++) {
 			if (node != preferred_node && numa_node_exists(node) &&
 				try_allocate_awe_node(node, requested_pages, pfn_ptr)) {
 				*allocated_pages = requested_pages;
 				return TRUE;
+			}
+			if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+				*allocated_pages = 0;
+				SetLastError(ERROR_IO_DEVICE);
+				return FALSE;
 			}
 			if (node == 0xFFFFUL) break;
 		}
@@ -242,12 +301,47 @@ static BOOL allocate_awe_pages(ULONG_PTR *allocated_pages, ULONG_PTR *pfn_ptr)
 		BOOL allocated = AllocateUserPhysicalPages(current_process, allocated_pages, pfn_ptr);
 		if (allocated && *allocated_pages == requested_pages)
 			return TRUE;
-		if (allocated && *allocated_pages)
-			FreeUserPhysicalPages(current_process, allocated_pages, pfn_ptr);
+		if (allocated && *allocated_pages &&
+			!awe_free_pages(allocated_pages, pfn_ptr)) {
+			*allocated_pages = 0;
+			return FALSE;
+		}
 	}
 	*allocated_pages = 0;
 	SetLastError(ERROR_NOT_ENOUGH_MEMORY);
 	return FALSE;
+}
+
+static BOOL allocate_nt_region(SIZE_T size, ULONG allocation_type, ULONG protection, PVOID *base)
+{
+    SIZE_T region_size = size;
+    NTSTATUS status;
+
+    if (!base || !size) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *base = NULL;
+    status = NtAllocateVirtualMemory(NtCurrentProcess(), base, 0, &region_size,
+        allocation_type, protection);
+    if (status != STATUS_SUCCESS) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void fail_metadata_allocation(LPCWSTR component)
+{
+    WCHAR message[192];
+    DWORD error = GetLastError();
+
+    _snwprintf(message, _countof(message) - 1,
+        L"RamDyn could not allocate required metadata (%s). Error %lu.",
+        component, error);
+    message[_countof(message) - 1] = 0;
+    MessageBoxW(NULL, message, L"RamDyn", MB_OK | MB_ICONERROR);
+    ExitProcess(1);
 }
 
 static void free_nt_region(void *base)
@@ -777,18 +871,30 @@ static void mem_read(void *buf, int size, __int64 offset)
 	LeaveCriticalSection(&metadata_lock);
 }
 
-static void AWE_mem_read(void *buf, int size, __int64 offset)
+static BOOL AWE_mem_read(void *buf, int size, __int64 offset)
 {
-	EnterCriticalSection(&metadata_lock);
-	size_t index = offset >> mem_block_size_shift;
+	BOOL success = TRUE;
+	DWORD error = ERROR_SUCCESS;
+	size_t index;
 	int current_size;
-	int block_offset = offset & mem_block_size_mask;
+	int block_offset;
 
+	if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+		SetLastError(ERROR_IO_DEVICE);
+		return FALSE;
+	}
+	EnterCriticalSection(&metadata_lock);
+	index = offset >> mem_block_size_shift;
+	block_offset = offset & mem_block_size_mask;
 	telemetry_add_io(FALSE, (DWORD)size);
 	do {
 		current_size = min(size + block_offset, mem_block_size) - block_offset;
 		if (allocated_block[index]) {
-			MapUserPhysicalPages(virtual_mem_ptr, n_pages, pfn + index * n_pages);
+			if (!awe_map_pages(n_pages, pfn + index * n_pages)) {
+				error = GetLastError();
+				success = FALSE;
+				break;
+			}
 			memcpy(buf, virtual_mem_ptr + block_offset, current_size);
 		} else
 			ZeroMemory(buf, current_size);
@@ -798,6 +904,8 @@ static void AWE_mem_read(void *buf, int size, __int64 offset)
 		size -= current_size;
 	} while (size > 0);
 	LeaveCriticalSection(&metadata_lock);
+	if (!success) SetLastError(error ? error : ERROR_IO_DEVICE);
+	return success;
 }
 
 
@@ -833,8 +941,9 @@ _Bool data_search_avx(void *ptr, int size)
 }
 
 
-static void mem_write(void *buf, int size, __int64 offset)
+static BOOL mem_write(void *buf, int size, __int64 offset)
 {
+	BOOL success = TRUE;
 	EnterCriticalSection(&metadata_lock);
 	size_t index = offset >> mem_block_size_shift;
 	int current_size;
@@ -877,6 +986,8 @@ alloc_virtual:
 				InterlockedIncrement64(&allocation_failures);
 				disp_err_mem(ALLOC_ERR);
 				if (msg_resp == IDRETRY) goto alloc_virtual;
+				success = FALSE;
+				break;
 			}
 		}
 		block_offset = 0;
@@ -885,18 +996,27 @@ alloc_virtual:
 		size -= current_size;
 	} while (size > 0);
 	LeaveCriticalSection(&metadata_lock);
+	return success;
 }
 
-static void AWE_mem_write(void *buf, int size, __int64 offset)
+static BOOL AWE_mem_write(void *buf, int size, __int64 offset)
 {
-	EnterCriticalSection(&metadata_lock);
-	size_t index = offset >> mem_block_size_shift;
+	BOOL success = TRUE;
+	DWORD error = ERROR_SUCCESS;
+	size_t index;
 	int current_size;
-	int block_offset = offset & mem_block_size_mask;
+	int block_offset;
 	_Bool data;
 	ULONG_PTR allocated_pages, *pfn_ptr;
 	MEMORYSTATUSEX mem_stat;
 
+	if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+		SetLastError(ERROR_IO_DEVICE);
+		return FALSE;
+	}
+	EnterCriticalSection(&metadata_lock);
+	index = offset >> mem_block_size_shift;
+	block_offset = offset & mem_block_size_mask;
 	telemetry_add_io(TRUE, (DWORD)size);
 	if (report_offset && !memcmp(buf, clean_buf, 256)) {
 		cluster_offset = offset;
@@ -907,14 +1027,22 @@ static void AWE_mem_write(void *buf, int size, __int64 offset)
 		current_size = min(size + block_offset, mem_block_size) - block_offset;
 		data = data_search(buf, current_size);
 		if (allocated_block[index]) {
-			MapUserPhysicalPages(virtual_mem_ptr, n_pages, pfn + index * n_pages);
+			if (!awe_map_pages(n_pages, pfn + index * n_pages)) {
+				error = GetLastError();
+				success = FALSE;
+				break;
+			}
 			if (data)
 				memcpy(virtual_mem_ptr + block_offset, buf, current_size);
 			else if (data_search(virtual_mem_ptr, block_offset) || data_search(virtual_mem_ptr + block_offset + current_size, mem_block_size - block_offset - current_size))
 				ZeroMemory(virtual_mem_ptr + block_offset, current_size);
 			else {
 				allocated_pages = n_pages;
-				FreeUserPhysicalPages(current_process, &allocated_pages, pfn + index * n_pages);
+				if (!awe_free_pages(&allocated_pages, pfn + index * n_pages)) {
+					error = GetLastError();
+					success = FALSE;
+					break;
+				}
 				allocated_block[index] = FALSE;
 				InterlockedDecrement64(&n_block);
 				InterlockedExchangeAdd64(&other_released_bytes, (LONG64)mem_block_size);
@@ -927,16 +1055,34 @@ alloc_AWE:
 			allocated_pages = n_pages;
 			pfn_ptr = pfn + index * n_pages;
 			if (!allocate_awe_pages(&allocated_pages, pfn_ptr)) {
+				if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+					error = GetLastError();
+					success = FALSE;
+					break;
+				}
 				InterlockedIncrement64(&allocation_failures);
 				disp_err_mem(AWE_ERR1);
 				if (msg_resp == IDRETRY) goto alloc_AWE;
+				success = FALSE;
+				break;
 			} else if (allocated_pages != n_pages) {
-				FreeUserPhysicalPages(current_process, &allocated_pages, pfn_ptr);
+				if (allocated_pages && !awe_free_pages(&allocated_pages, pfn_ptr)) {
+					error = GetLastError();
+					success = FALSE;
+					break;
+				}
 				InterlockedIncrement64(&allocation_failures);
 				disp_err_mem(AWE_ERR2);
 				if (msg_resp == IDRETRY) goto alloc_AWE;
+				success = FALSE;
+				break;
 			} else {
-				MapUserPhysicalPages(virtual_mem_ptr, n_pages, pfn_ptr);
+				if (!awe_map_pages(n_pages, pfn_ptr)) {
+					error = GetLastError();
+					awe_free_pages(&allocated_pages, pfn_ptr);
+					success = FALSE;
+					break;
+				}
 				memcpy(virtual_mem_ptr + block_offset, buf, current_size);
 				allocated_block[index] = TRUE;
 				InterlockedIncrement64(&n_block);
@@ -949,6 +1095,8 @@ alloc_AWE:
 		size -= current_size;
 	} while (size > 0);
 	LeaveCriticalSection(&metadata_lock);
+	if (!success) SetLastError(error ? error : ERROR_IO_DEVICE);
+	return success;
 }
 
 
@@ -984,26 +1132,40 @@ static void trim_process(DEVICE_DATA_SET_RANGE *range, int n)
 	LeaveCriticalSection(&metadata_lock);
 }
 
-static void AWE_trim_process(DEVICE_DATA_SET_RANGE *range, int n)
+static BOOL AWE_trim_process(DEVICE_DATA_SET_RANGE *range, int n)
 {
-	EnterCriticalSection(&metadata_lock);
+	BOOL success = TRUE;
+	DWORD error = ERROR_SUCCESS;
 	size_t index;
 	int current_size, block_offset;
 	__int64 size;
 	ULONG_PTR allocated_pages;
 
+	if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+		SetLastError(ERROR_IO_DEVICE);
+		return FALSE;
+	}
+	EnterCriticalSection(&metadata_lock);
 	while (n) {
 		index = range->StartingOffset >> mem_block_size_shift;
 		block_offset = range->StartingOffset & mem_block_size_mask;
 		for (size = range->LengthInBytes; size > 0; size -= current_size) {
 			current_size = min(size + block_offset, (__int64)mem_block_size) - block_offset;
 			if (allocated_block[index]) {
-				MapUserPhysicalPages(virtual_mem_ptr, n_pages, pfn + index * n_pages);
+				if (!awe_map_pages(n_pages, pfn + index * n_pages)) {
+					error = GetLastError();
+					success = FALSE;
+					break;
+				}
 				if (data_search(virtual_mem_ptr, block_offset) || data_search(virtual_mem_ptr + block_offset + current_size, mem_block_size - block_offset - current_size))
 					ZeroMemory(virtual_mem_ptr + block_offset, current_size);
 				else {
 					allocated_pages = n_pages;
-					FreeUserPhysicalPages(current_process, &allocated_pages, pfn + index * n_pages);
+					if (!awe_free_pages(&allocated_pages, pfn + index * n_pages)) {
+						error = GetLastError();
+						success = FALSE;
+						break;
+					}
 					allocated_block[index] = FALSE;
 					InterlockedDecrement64(&n_block);
 					InterlockedExchangeAdd64(&trim_reclaimed_bytes, (LONG64)mem_block_size);
@@ -1012,10 +1174,13 @@ static void AWE_trim_process(DEVICE_DATA_SET_RANGE *range, int n)
 			block_offset = 0;
 			index++;
 		}
+		if (!success) break;
 		range++;
 		n--;
 	}
 	LeaveCriticalSection(&metadata_lock);
+	if (!success) SetLastError(error ? error : ERROR_IO_DEVICE);
+	return success;
 }
 
 
@@ -1189,6 +1354,7 @@ static int do_comm()
 	size_t index;
 	void *buf;
 	ULONG_PTR allocated_pages, *pfn_ptr;
+	BOOL io_success;
 	LARGE_INTEGER t;
 
 	if (telemetry_view) CreateThread(NULL, 0, telemetry_worker, NULL, 0, NULL);
@@ -1235,8 +1401,13 @@ static int do_comm()
 				current_size = min(remain_in_buf + block_offset, mem_block_size) - block_offset;
 				if (data_search(buf, current_size)) {
 					if (physical == 1) {
-						if (allocated_block[index])
+						if (allocated_block[index]) {
+							if (!awe_map_pages(n_pages, pfn + index * n_pages)) {
+								MessageBoxW(NULL, L"RamDyn could not map an AWE image block. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+								ExitProcess(ERROR_IO_DEVICE);
+							}
 							memcpy(virtual_mem_ptr + block_offset, buf, current_size);
+						}
 						else {
 img_alloc_AWE:
 							GlobalMemoryStatusEx(&mem_stat);
@@ -1244,16 +1415,32 @@ img_alloc_AWE:
 							allocated_pages = n_pages;
 							pfn_ptr = pfn + index * n_pages;
 							if (!allocate_awe_pages(&allocated_pages, pfn_ptr)) {
+								if (InterlockedCompareExchange(&awe_io_failed, 0, 0)) {
+									MessageBoxW(NULL, L"RamDyn could not safely release partially allocated AWE pages. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+									ExitProcess(ERROR_IO_DEVICE);
+								}
 								InterlockedIncrement64(&allocation_failures);
 								disp_err_mem(AWE_ERR1);
 								if (msg_resp == IDRETRY) goto img_alloc_AWE;
+								MessageBoxW(NULL, L"RamDyn could not allocate AWE memory for the image. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+								ExitProcess(ERROR_NOT_ENOUGH_MEMORY);
 							} else if (allocated_pages != n_pages) {
-								FreeUserPhysicalPages(current_process, &allocated_pages, pfn_ptr);
+								if (allocated_pages && !awe_free_pages(&allocated_pages, pfn_ptr)) {
+									MessageBoxW(NULL, L"RamDyn could not release a partial AWE allocation. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+									ExitProcess(ERROR_IO_DEVICE);
+								}
 								InterlockedIncrement64(&allocation_failures);
 								disp_err_mem(AWE_ERR2);
 								if (msg_resp == IDRETRY) goto img_alloc_AWE;
+								MessageBoxW(NULL, L"RamDyn could not allocate the requested AWE pages. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+								ExitProcess(ERROR_NOT_ENOUGH_MEMORY);
 							} else {
-								MapUserPhysicalPages(virtual_mem_ptr, n_pages, pfn_ptr);
+								if (!awe_map_pages(n_pages, pfn_ptr)) {
+									DWORD map_error = GetLastError();
+									awe_free_pages(&allocated_pages, pfn_ptr);
+									MessageBoxW(NULL, L"RamDyn could not map newly allocated AWE pages. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+									ExitProcess(map_error ? map_error : ERROR_IO_DEVICE);
+								}
 								memcpy(virtual_mem_ptr + block_offset, buf, current_size);
 								allocated_block[index] = TRUE;
 								InterlockedIncrement64(&n_block);
@@ -1276,6 +1463,8 @@ img_alloc_virtual:
 								InterlockedIncrement64(&allocation_failures);
 								disp_err_mem(ALLOC_ERR);
 								if (msg_resp == IDRETRY) goto img_alloc_virtual;
+								MessageBoxW(NULL, L"RamDyn could not allocate backing memory for the image. The image will not be mounted.", L"RamDyn", MB_OK | MB_ICONERROR);
+								ExitProcess(ERROR_NOT_ENOUGH_MEMORY);
 							}
 						}
 					}
@@ -1330,29 +1519,33 @@ img_alloc_virtual:
 	if (physical == 1)
 		for (;;) {
 			NtSignalAndWaitForSingleObject(shm_response_event, shm_request_event, FALSE, NULL);
+			io_success = TRUE;
 
 			if (req_block->request_code == IMDPROXY_REQ_READ)
-				AWE_mem_read(main_buf, req_block->length, req_block->offset);
+				io_success = AWE_mem_read(main_buf, req_block->length, req_block->offset);
 			else if (req_block->request_code == IMDPROXY_REQ_WRITE)
-				AWE_mem_write(main_buf, req_block->length, req_block->offset);
+				io_success = AWE_mem_write(main_buf, req_block->length, req_block->offset);
 			else if (req_block->request_code == IMDPROXY_REQ_UNMAP)
-				AWE_trim_process((DEVICE_DATA_SET_RANGE*)main_buf, trim_block->length / sizeof(DEVICE_DATA_SET_RANGE));
+				io_success = AWE_trim_process((DEVICE_DATA_SET_RANGE*)main_buf, trim_block->length / sizeof(DEVICE_DATA_SET_RANGE));
 			else {
 				InterlockedExchange(&telemetry_state, AIMTK_TELEMETRY_STATE_FAILED);
 				return 0;
 			}
 
-			resp_block->errorno = 0;
-			resp_block->length = req_block->length;
+			resp_block->errorno = io_success ? 0 : 1;
+			ZeroMemory(resp_block->pad, sizeof(resp_block->pad));
+			if (req_block->request_code != IMDPROXY_REQ_UNMAP)
+				resp_block->length = io_success ? req_block->length : 0;
 		}
 	else
 		for (;;) {
 			NtSignalAndWaitForSingleObject(shm_response_event, shm_request_event, FALSE, NULL);
+			io_success = TRUE;
 
 			if (req_block->request_code == IMDPROXY_REQ_READ)
 				mem_read(main_buf, req_block->length, req_block->offset);
 			else if (req_block->request_code == IMDPROXY_REQ_WRITE)
-				mem_write(main_buf, req_block->length, req_block->offset);
+				io_success = mem_write(main_buf, req_block->length, req_block->offset);
 			else if (req_block->request_code == IMDPROXY_REQ_UNMAP)
 				trim_process((DEVICE_DATA_SET_RANGE*)main_buf, trim_block->length / sizeof(DEVICE_DATA_SET_RANGE));
 			else {
@@ -1360,8 +1553,10 @@ img_alloc_virtual:
 				return 0;
 			}
 
-			resp_block->errorno = 0;
-			resp_block->length = req_block->length;
+			resp_block->errorno = io_success ? 0 : 1;
+			ZeroMemory(resp_block->pad, sizeof(resp_block->pad));
+			if (req_block->request_code != IMDPROXY_REQ_UNMAP)
+				resp_block->length = io_success ? req_block->length : 0;
 		}
 }
 
@@ -1589,7 +1784,7 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 	TOKEN_PRIVILEGES tok_priv;
 	int CPUInfo[4], i;
 	SIZE_T alloc_size;
-	DWORD session_id;
+	DWORD session_id, large_page_minimum;
 	unsigned char sid[SECURITY_MAX_SID_SIZE];
 	DWORD sid_size = sizeof sid;
 	PACL pACL = NULL;
@@ -1682,13 +1877,20 @@ syntax_help:
 			numa_preferred_node = (DWORD)parsed_node;
 		}
 	}
+	if (argv[6][1] != 0 || argv[6][0] < '0' || argv[6][0] > '2') goto syntax_help;
 	physical = argv[6][0] - '0';
 
 	mem_block_size_shift = _wtoi(argv[7]);
 	if (mem_block_size_shift < 12) mem_block_size_shift = 12;
 	if (mem_block_size_shift > 30) mem_block_size_shift = 30;
 	if (physical == 2) {
-		i = _bit_scan_forward(GetLargePageMinimum());
+		large_page_minimum = GetLargePageMinimum();
+		if (!large_page_minimum || (large_page_minimum & (large_page_minimum - 1))) {
+			SetLastError(ERROR_NOT_SUPPORTED);
+			MessageBoxW(NULL, L"Large-page allocation is not supported on this system.", L"RamDyn", MB_OK | MB_ICONERROR);
+			ExitProcess(1);
+		}
+		i = _bit_scan_forward(large_page_minimum);
 		if (mem_block_size_shift < i) mem_block_size_shift = i;
 	}
 	mem_block_size = 1 << mem_block_size_shift;
@@ -1709,7 +1911,17 @@ syntax_help:
 	InitializeCriticalSection(&cleanup_lock);
 	cleanup_lock_ready = TRUE;
 
+	if (proxy_info.file_size > (ULONGLONG)((SIZE_T)-1) - (ULONGLONG)mem_block_size_mask) {
+		SetLastError(ERROR_ARITHMETIC_OVERFLOW);
+		MessageBoxW(NULL, L"RAM disk metadata size exceeds the supported address space.", L"RamDyn", MB_OK | MB_ICONERROR);
+		ExitProcess(1);
+	}
 	n_total_blocks = (SIZE_T)((proxy_info.file_size + mem_block_size_mask) / mem_block_size);
+	if (!n_total_blocks) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		MessageBoxW(NULL, L"RAM disk size must be greater than zero.", L"RamDyn", MB_OK | MB_ICONERROR);
+		ExitProcess(1);
+	}
 
 	if (physical) {
 		tok_priv.PrivilegeCount = 1;
@@ -1724,17 +1936,30 @@ syntax_help:
 		GetSystemInfo(&sys);
 	}
 	if (physical == 1) {
-		if (!(n_pages = mem_block_size / sys.dwPageSize)) ExitProcess(1);
-		alloc_size = n_pages * n_total_blocks * sizeof(size_t);
-		NtAllocateVirtualMemory(NtCurrentProcess(), (void**)&pfn, 0, &alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-		alloc_size = n_total_blocks * sizeof(_Bool);
-		NtAllocateVirtualMemory(NtCurrentProcess(), (void**)&allocated_block, 0, &alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+		if (!(n_pages = mem_block_size / sys.dwPageSize) ||
+			n_total_blocks > ((SIZE_T)-1) / n_pages / sizeof(*pfn) ||
+			n_total_blocks > ((SIZE_T)-1) / sizeof(*allocated_block)) {
+			SetLastError(ERROR_ARITHMETIC_OVERFLOW);
+			fail_metadata_allocation(L"AWE page tables");
+		}
+		alloc_size = n_pages * n_total_blocks * sizeof(*pfn);
+		if (!allocate_nt_region(alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, (PVOID*)&pfn))
+			fail_metadata_allocation(L"AWE PFN table");
+		alloc_size = n_total_blocks * sizeof(*allocated_block);
+		if (!allocate_nt_region(alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, (PVOID*)&allocated_block))
+			fail_metadata_allocation(L"AWE allocation bitmap");
 		alloc_size = mem_block_size;
-		NtAllocateVirtualMemory(NtCurrentProcess(), &virtual_mem_ptr, 0, &alloc_size, MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE);
+		if (!allocate_nt_region(alloc_size, MEM_RESERVE | MEM_PHYSICAL, PAGE_READWRITE, &virtual_mem_ptr))
+			fail_metadata_allocation(L"AWE virtual mapping");
 	} else {
 		if (physical == 2) alloc_flags = MEM_LARGE_PAGES | MEM_COMMIT | MEM_RESERVE;
-		alloc_size = n_total_blocks * sizeof(size_t);
-		NtAllocateVirtualMemory(NtCurrentProcess(), (void**)&ptr_table, 0, &alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+		if (n_total_blocks > ((SIZE_T)-1) / sizeof(*ptr_table)) {
+			SetLastError(ERROR_ARITHMETIC_OVERFLOW);
+			fail_metadata_allocation(L"virtual backing table");
+		}
+		alloc_size = n_total_blocks * sizeof(*ptr_table);
+		if (!allocate_nt_region(alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, (PVOID*)&ptr_table))
+			fail_metadata_allocation(L"virtual backing table");
 	}
 
 	__cpuid(CPUInfo, 1);
