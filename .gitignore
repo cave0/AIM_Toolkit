@@ -1,0 +1,35 @@
+# Build outputs
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.map
+*.s
+*.gcda
+*.gcno
+
+# Generated packaging output
+AIMtk[0-9]*/
+AIMtk.zip
+files/
+out/
+
+# Local compiler installation and temporary files
+mingw64/
+_toolchain/
+*.7z
+*.log
+
+# IDE/editor state
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
