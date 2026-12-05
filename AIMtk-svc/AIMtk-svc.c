@@ -333,6 +333,14 @@ static void scan_dir_copy(int index_source, int index_dest)
 			if (excluded_list[i]) continue;
 
 			attrib = GetFileAttributesW(path_dest);
+			if (attrib == INVALID_FILE_ATTRIBUTES) {
+				error = GetLastError();
+				if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+					/* Unknown destination state must not authorize recursive traversal. */
+					set_sync_error(error);
+					continue;
+				}
+			}
 			if (attrib != INVALID_FILE_ATTRIBUTES && (attrib & FILE_ATTRIBUTE_DIRECTORY)) {
 				if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
 					if (!RemoveDirectoryW(path_dest) && GetLastError() != ERROR_PATH_NOT_FOUND &&
@@ -341,6 +349,11 @@ static void scan_dir_copy(int index_source, int index_dest)
 					if (!CreateDirectoryW(path_dest, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
 						set_sync_error(GetLastError());
 					else copy_file(TRUE);
+				} else if (attrib & FILE_ATTRIBUTE_REPARSE_POINT) {
+					/* Never recurse through a destination junction/symlink when the
+					   matching source entry is an ordinary directory. */
+					set_sync_error(ERROR_CANT_ACCESS_FILE);
+					continue;
 				}
 			} else {
 				if (attrib != INVALID_FILE_ATTRIBUTES) {
