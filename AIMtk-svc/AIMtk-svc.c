@@ -884,7 +884,7 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 		}
 
 		case SERVICE_CONTROL_POWEREVENT:
-			if (dwEventType == PBT_APMSUSPEND && sleep_sync_request_event &&
+			if ((dwEventType == PBT_APMSUSPEND || dwEventType == PBT_APMRESUMECRITICAL) && sleep_sync_request_event &&
 				!InterlockedCompareExchange(&shutdown_started, 0, 0))
 				SetEvent(sleep_sync_request_event);
 			return NO_ERROR;
