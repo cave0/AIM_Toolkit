@@ -69,7 +69,7 @@ BEGIN
 	EDITTEXT ID_EDIT3, 38, 35, 150, 12, ES_AUTOHSCROLL
 	PUSHBUTTON "...", ID_PBUTTON1, 190, 34, 16, 13
 	AUTOCHECKBOX "Synchronize at System Shutdown", ID_CHECK8, 40, 55, 172, 10
-	AUTOCHECKBOX "Best-effort sync before sleep / hibernation", ID_CHECK13, 40, 68, 192, 10
+	AUTOCHECKBOX "Sync on sleep/hibernate (best effort)", ID_CHECK13, 40, 68, 192, 10
 	AUTOCHECKBOX "Copy only files with Archive attribute", ID_CHECK9, 50, 82, 162, 10
 	AUTOCHECKBOX "Delete data removed from the RamDisk", ID_CHECK10, 50, 97, 162, 10
 	LTEXT "Periodic synchronization:", -1, 50, 115, 112, 9
