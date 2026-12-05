@@ -22,6 +22,8 @@ The worker does not accept a request until the mount has reached the running sta
 
 1. Validate the mounted filesystem, logical sector and cluster alignment, the one-volume disk extent, the matching PhysicalDrive number, and the current single-partition MBR layout. Validate the MBR sector-count limit.
 2. Calculate the new RamDyn metadata-table capacity. Under `metadata_lock`, allocate replacement `ptr_table` or AWE PFN/allocated-block arrays, copy the old contents, zero the added tail, publish the new arrays and free the old arrays. I/O handlers and the cleanup scanner use the same lock when reading or modifying these arrays. A separate `cleanup_lock` spans a complete background volume-bitmap cleanup cycle and is held across resize, preventing the cleaner from using stale volume geometry while allowing proxy I/O to continue.
+
+For folder-mounted RAM disks, the background cleaner resolves the mount point's volume target using `FSCTL_GET_REPARSE_POINT`. It now requires a successful open/query, a mount-point reparse tag, complete returned data, aligned in-bounds substitute-name offsets/lengths, and a volume-GUID target before using that path. If the mount point disappears or the reparse data cannot be validated, the optional cleaner exits without attempting volume-bitmap operations; the RAM disk remains mounted, but background cleanup is unavailable for that process.
 3. Release `metadata_lock` before calling `ImScsiExtendDevice`. The supplied Arsenal driver source updates the proxy LUN's `DiskSize` and issues `StoragePortNotification(BusChangeDetected, ...)` during this operation. A bus-change notification can cause new disk I/O; the expanded arrays are already published, and the metadata lock is not held across the notification.
 4. When driver extension succeeds, publish the new proxy capacity. Refresh disk size/properties, grow partition 1 by the byte increment with `IOCTL_DISK_GROW_PARTITION`, then call `FSCTL_EXTEND_VOLUME` with the new total volume size in sectors.
 
@@ -48,6 +50,7 @@ Source-level review was performed against the supplied AIM Toolkit and Arsenal I
 - Virtual allocation mode, AWE mode, and large-page mode (where available).
 - 512-byte and 4-KiB logical sectors; multiple valid NTFS cluster sizes.
 - Concurrent read/write/UNMAP and active background cleanup while extending.
+- Folder-mounted cleaner startup with a valid volume mount point, then with the mount path removed, inaccessible, retargeted to a non-volume junction, and with a failed/truncated reparse query. Invalid cases must stop the optional cleaner without using an invalid path or writing outside its local stack buffer.
 - One normal increment, repeated increments, an increment that stays within the current RamDyn block count, a request that crosses a RamDyn block boundary, and a request at the MBR size limit.
 - Invalid alignment, non-NTFS volume, image-backed disk, GPT, multi-partition disk, and unsupported volume extent: all must fail before driver extension.
 - Fault injection at driver extension, drive-size refresh, partition growth, and NTFS extension; confirm the reported Failed/Partial classification and document manual recovery for partial states.
