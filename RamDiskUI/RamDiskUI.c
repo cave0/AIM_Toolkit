@@ -2045,7 +2045,7 @@ static INT_PTR __stdcall Tab3Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 			for (i = 0; i < 3; i++)
 				CheckDlgButton(hDlg, ID_CHECK8 + i, (sync_flags >> i) & 1);
 			CheckDlgButton(hDlg, ID_CHECK13, (sync_flags >> 4) & 1);
-			SetDlgItemTextW(hDlg, ID_CHECK13, L"Best-effort sync before sleep / hibernation");
+			SetDlgItemTextW(hDlg, ID_CHECK13, L"Sync on sleep/hibernate (best effort)");
 
 			SendMessage(hwnd_edit5, EM_SETLIMITTEXT, _countof(sync_excluded) - 1, 0);
 			SetDlgItemText(hDlg, ID_EDIT5, sync_excluded);
