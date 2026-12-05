@@ -71,6 +71,10 @@ def main() -> int:
     require(sync_notes, r"destination-only entries untouched", "documented prune-after-success semantics")
     require(service, r"if\s*\(source_attrib\s*==\s*INVALID_FILE_ATTRIBUTES\s*&&\s*source_error\s*!=\s*ERROR_PATH_NOT_FOUND\s*&&\s*source_error\s*!=\s*ERROR_FILE_NOT_FOUND\)\s*\{\s*set_sync_error\(source_error\);\s*continue;\s*\}", "pruning skips entries whose source state cannot be queried")
     require(sync_notes, r"Only explicit file/path-not-found results authorize deletion", "documented conservative pruning error policy")
+    require(service, r"if\s*\(attrib\s*==\s*INVALID_FILE_ATTRIBUTES\)\s*\{\s*error\s*=\s*GetLastError\(\);\s*if\s*\(error\s*!=\s*ERROR_FILE_NOT_FOUND\s*&&\s*error\s*!=\s*ERROR_PATH_NOT_FOUND\)\s*\{\s*/\* Unknown destination state must not authorize recursive traversal\. \*/\s*set_sync_error\(error\);\s*continue;\s*\}\s*\}", "copy traversal skips destination entries with unknown metadata state")
+    require(service, r"else if\s*\(attrib\s*&\s*FILE_ATTRIBUTE_REPARSE_POINT\)\s*\{\s*/\* Never recurse through a destination junction/symlink when the\s*matching source entry is an ordinary directory\. \*/\s*set_sync_error\(ERROR_CANT_ACCESS_FILE\);\s*continue;\s*\}", "copy traversal refuses destination child reparse directories")
+    require(sync_notes, r"destination child directory is a reparse point", "documented destination reparse-point traversal guard")
+    require(sync_notes, r"external target contents unchanged", "documented destination junction regression test")
 
     # Model the shared C structure using fixed-width Windows scalar sizes.
     # The x64 ABI must remain stable across RamDyn and RamDiskUI builds.
