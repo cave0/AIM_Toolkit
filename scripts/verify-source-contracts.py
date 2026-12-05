@@ -67,6 +67,8 @@ def main() -> int:
     require(ramdyn, r"scan_dir_copy\(i,\s*j\);\s*/\* Pruning is destructive\.", "copy traversal precedes destructive pruning")
     require(ramdyn, r"if\s*\(\(flags\s*&\s*0x0c\)\s*==\s*0x0c\s*&&\s*sync_error_count\s*==\s*0\)\s*scan_dir_delete\(i,\s*j,\s*FALSE\)", "pruning is skipped after copy errors")
     require(notes, r"destination-only entries untouched", "documented prune-after-success semantics")
+    require(ramdyn, r"if\s*\(source_attrib\s*==\s*INVALID_FILE_ATTRIBUTES\s*&&\s*source_error\s*!=\s*ERROR_PATH_NOT_FOUND\s*&&\s*source_error\s*!=\s*ERROR_FILE_NOT_FOUND\)\s*\{\s*set_sync_error\(source_error\);\s*continue;\s*\}", "pruning skips entries whose source state cannot be queried")
+    require(notes, r"Only explicit file/path-not-found results authorize deletion", "documented conservative pruning error policy")
 
     # Model the shared C structure using fixed-width Windows scalar sizes.
     # The x64 ABI must remain stable across RamDyn and RamDiskUI builds.
