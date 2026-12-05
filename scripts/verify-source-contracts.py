@@ -27,6 +27,7 @@ def main() -> int:
     ui = read("RamDiskUI/RamDiskUI.c")
     manifest = read("RamDiskUI/manifest")
     notes = read("DEVELOPMENT_NOTES_PHASE4_RESIZE.md")
+    sync_notes = read("DEVELOPMENT_NOTES_PERSISTENCE.md")
 
     require(telemetry, r"#define\s+AIMTK_TELEMETRY_VERSION\s+3UL", "telemetry ABI version 3")
     for field in ("resize_status", "resize_request_bytes", "resize_error", "resize_supported"):
@@ -67,9 +68,9 @@ def main() -> int:
     require(notes, r"Required Windows test matrix before deployment", "documented Windows runtime test matrix")
     require(service, r"scan_dir_copy\(i,\s*j\);\s*/\* Pruning is destructive\.", "copy traversal precedes destructive pruning")
     require(service, r"if\s*\(\(flags\s*&\s*0x0c\)\s*==\s*0x0c\s*&&\s*sync_error_count\s*==\s*0\)\s*scan_dir_delete\(i,\s*j,\s*FALSE\)", "pruning is skipped after copy errors")
-    require(notes, r"destination-only entries untouched", "documented prune-after-success semantics")
+    require(sync_notes, r"destination-only entries untouched", "documented prune-after-success semantics")
     require(service, r"if\s*\(source_attrib\s*==\s*INVALID_FILE_ATTRIBUTES\s*&&\s*source_error\s*!=\s*ERROR_PATH_NOT_FOUND\s*&&\s*source_error\s*!=\s*ERROR_FILE_NOT_FOUND\)\s*\{\s*set_sync_error\(source_error\);\s*continue;\s*\}", "pruning skips entries whose source state cannot be queried")
-    require(notes, r"Only explicit file/path-not-found results authorize deletion", "documented conservative pruning error policy")
+    require(sync_notes, r"Only explicit file/path-not-found results authorize deletion", "documented conservative pruning error policy")
 
     # Model the shared C structure using fixed-width Windows scalar sizes.
     # The x64 ABI must remain stable across RamDyn and RamDiskUI builds.
