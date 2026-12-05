@@ -1184,12 +1184,53 @@ static BOOL AWE_trim_process(DEVICE_DATA_SET_RANGE *range, int n)
 }
 
 
+static BOOL resolve_volume_mount_path(LPCWSTR mount_path, LPWSTR volume_path, SIZE_T volume_path_chars)
+{
+	WCHAR mount_root[MAX_PATH + 1];
+	SIZE_T mount_length, volume_length;
+
+	if (!mount_path || !*mount_path || !volume_path || !volume_path_chars ||
+		volume_path_chars > 0xFFFFFFFFUL) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	mount_length = lstrlenW(mount_path);
+	if (mount_length >= _countof(mount_root)) {
+		SetLastError(ERROR_FILENAME_EXCED_RANGE);
+		return FALSE;
+	}
+	CopyMemory(mount_root, mount_path, (mount_length + 1) * sizeof(WCHAR));
+	if (mount_root[mount_length - 1] != L'\\') {
+		if (mount_length + 1 >= _countof(mount_root)) {
+			SetLastError(ERROR_FILENAME_EXCED_RANGE);
+			return FALSE;
+		}
+		mount_root[mount_length++] = L'\\';
+		mount_root[mount_length] = 0;
+	}
+	volume_path[0] = 0;
+	if (!GetVolumeNameForVolumeMountPointW(mount_root, volume_path, (DWORD)volume_path_chars))
+		return FALSE;
+
+	volume_length = lstrlenW(volume_path);
+	if (volume_length >= volume_path_chars || volume_length < 11 ||
+		_wcsnicmp(volume_path, L"\\\\?\\Volume{", 11)) {
+		volume_path[0] = 0;
+		SetLastError(ERROR_INVALID_DATA);
+		return FALSE;
+	}
+	if (volume_path[volume_length - 1] == L'\\')
+		volume_path[volume_length - 1] = 0;
+	return TRUE;
+}
+
+
 static DWORD __stdcall mem_clean(LPVOID lpParam)
 {
 	__int64 prev_diff = 0, new_diff;
 	ULONGLONG free_bytes, total_bytes;
 	WCHAR path_letter[] = L"\\\\.\\ :";
-	WCHAR file_name[MAX_PATH + 20], *mount_point;
+	WCHAR file_name[MAX_PATH + 20], volume_path[MAX_PATH + 1], *mount_point;
 	HANDLE h_vol;
 	IO_STATUS_BLOCK iosb;
 	FILE_FS_SIZE_INFORMATION size_inf;
@@ -1205,7 +1246,7 @@ static DWORD __stdcall mem_clean(LPVOID lpParam)
 
 	file_name[_countof(file_name) - 1] = 0;
 	if ((dir_mount_point = *(long*)(drive_arg + 1) != ':'))
-		mount_point = ((REPARSE_DATA_BUFFER*)file_name)->MountPointReparseBuffer.PathBuffer;
+		mount_point = volume_path;
 	else {
 		path_letter[4] = drive_arg[0];
 		mount_point = path_letter;
@@ -1223,14 +1264,13 @@ static DWORD __stdcall mem_clean(LPVOID lpParam)
 			Sleep(1000);
 			EnterCriticalSection(&cleanup_lock);
 flush_vol:
-			if (dir_mount_point) {
-				((REPARSE_DATA_BUFFER*)file_name)->MountPointReparseBuffer.PathBuffer[0] = 0;
-				h_vol = CreateFile(drive_arg, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-				DeviceIoControl(h_vol, FSCTL_GET_REPARSE_POINT, NULL, 0, file_name, sizeof(file_name) - sizeof(WCHAR), &dw, NULL);
-				NtClose(h_vol);
-				((REPARSE_DATA_BUFFER*)file_name)->MountPointReparseBuffer.PathBuffer[(((REPARSE_DATA_BUFFER*)file_name)->MountPointReparseBuffer.SubstituteNameLength / sizeof(WCHAR)) - 1] = 0;
+			if (dir_mount_point && !resolve_volume_mount_path(drive_arg, volume_path, _countof(volume_path))) {
+				h_vol = INVALID_HANDLE_VALUE;
+				goto close_vol_handle;
 			}
-			h_vol = CreateFile(mount_point, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+			h_vol = CreateFileW(mount_point, GENERIC_READ | GENERIC_WRITE,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+			if (h_vol == INVALID_HANDLE_VALUE) goto close_vol_handle;
 			FlushFileBuffers(h_vol);
 			if (not_timer || InterlockedCompareExchange64(&data_amount, 0, 0) < (LONG64)max_activity) break;
 			NtClose(h_vol);
@@ -1328,7 +1368,7 @@ free_buf:
 close_handles:
 		NtClose(mfd.FileHandle);
 close_vol_handle:
-		NtClose(h_vol);
+		if (h_vol != INVALID_HANDLE_VALUE) NtClose(h_vol);
 		LeaveCriticalSection(&cleanup_lock);
 	}
 	return 0;
