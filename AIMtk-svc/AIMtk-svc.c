@@ -14,14 +14,18 @@ static BOOL (WINAPI *ImScsiRemoveDeviceByMountPoint)(HWND, LPCWSTR);
 #define SYNC_MODE_SHUTDOWN 1
 #define SYNC_MODE_MANUAL 2
 #define SYNC_MODE_PERIODIC 3
+#define SYNC_MODE_SLEEP 4
+#define SYNC_SLEEP_FLAG 0x10
+#define SYNC_SLEEP_BUDGET_MS 1200
 #define SYNC_STATUS_RUNNING 1
 #define SYNC_STATUS_SUCCESS 2
 #define SYNC_STATUS_FAILED 3
 #define PERIODIC_CHECK_MS 60000
 
 static HANDLE stop_event = NULL;
+static HANDLE sleep_sync_request_event = NULL;
 static SERVICE_STATUS_HANDLE SvcStatusHandle;
-static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN, NO_ERROR, 0, 0, 3600000};
+static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT, NO_ERROR, 0, 0, 3600000};
 
 static WCHAR *path_source, *path_dest, *base_source, *base_dest;
 static WCHAR *excluded_list[(500 + 1) / 3 + 1] = {};
@@ -31,6 +35,8 @@ static ULONGLONG sync_files_copied, sync_bytes_copied, sync_files_deleted;
 static DWORD sync_first_error, sync_error_count;
 static BOOL sync_any_error;
 static volatile LONG shutdown_started;
+static ULONGLONG sync_deadline_tick;
+static BOOL sync_deadline_reported;
 
 static void set_sync_error(DWORD error)
 {
@@ -38,6 +44,16 @@ static void set_sync_error(DWORD error)
 	if (!sync_first_error) sync_first_error = error;
 	sync_error_count++;
 	sync_any_error = TRUE;
+}
+
+static BOOL sync_deadline_expired(void)
+{
+	if (!sync_deadline_tick || GetTickCount64() < sync_deadline_tick) return FALSE;
+	if (!sync_deadline_reported) {
+		sync_deadline_reported = TRUE;
+		set_sync_error(ERROR_TIMEOUT);
+	}
+	return TRUE;
 }
 
 static void set_disk_value(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR value_suffix,
@@ -116,6 +132,7 @@ static BOOL copy_file(BOOL is_directory)
 	int attempt, parent_length;
 	WCHAR *last_slash;
 
+	if (sync_deadline_expired()) return FALSE;
 	source_access = GENERIC_READ | ACCESS_SYSTEM_SECURITY;
 	if (!is_directory && (flags & 2)) source_access |= FILE_WRITE_ATTRIBUTES;
 	source_handle = CreateFileW(path_source, source_access,
@@ -184,6 +201,7 @@ static BOOL copy_file(BOOL is_directory)
 	}
 
 	do {
+		if (sync_deadline_expired()) { error = ERROR_TIMEOUT; break; }
 		if (!BackupRead(source_handle, buf, DEF_BUFFER_SIZE, &bytes_read, FALSE, TRUE, &read_context)) {
 			error = GetLastError();
 			break;
@@ -192,6 +210,7 @@ static BOOL copy_file(BOOL is_directory)
 			success = TRUE;
 			break;
 		}
+		if (sync_deadline_expired()) { error = ERROR_TIMEOUT; break; }
 		if (!BackupWrite(dest_handle, buf, bytes_read, &bytes_written, FALSE, TRUE, &write_context)) {
 			error = GetLastError();
 			break;
@@ -225,6 +244,10 @@ static BOOL copy_file(BOOL is_directory)
 			success = FALSE;
 		}
 	}
+	if (success && sync_deadline_expired()) {
+		error = ERROR_TIMEOUT;
+		success = FALSE;
+	}
 	if (success && source_basic_ok &&
 		NtSetInformationFile(dest_handle, &iosb, &source_basic, sizeof source_basic,
 			FileBasicInformation) != STATUS_SUCCESS) {
@@ -233,6 +256,10 @@ static BOOL copy_file(BOOL is_directory)
 	}
 	if (success && !is_directory && !FlushFileBuffers(dest_handle)) {
 		error = GetLastError();
+		success = FALSE;
+	}
+	if (success && sync_deadline_expired()) {
+		error = ERROR_TIMEOUT;
 		success = FALSE;
 	}
 
@@ -310,6 +337,7 @@ static void scan_dir_copy(int index_source, int index_dest)
 	DWORD attrib, error;
 	int name_size, i;
 
+	if (sync_deadline_expired()) return;
 	*(ULONG*)(path_source + index_source) = '*';
 	if ((fff = FindFirstFileW(path_source, &entry)) == INVALID_HANDLE_VALUE) {
 		error = GetLastError();
@@ -318,6 +346,7 @@ static void scan_dir_copy(int index_source, int index_dest)
 		return;
 	}
 	do {
+		if (sync_deadline_expired()) break;
 		name_size = lstrlenW(entry.cFileName) + 1;
 		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
 			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
@@ -376,7 +405,8 @@ static void scan_dir_copy(int index_source, int index_dest)
 			copy_file(FALSE);
 		}
 	} while (FindNextFileW(fff, &entry));
-	if (GetLastError() != ERROR_NO_MORE_FILES) set_sync_error(GetLastError());
+	if (!sync_deadline_expired() && GetLastError() != ERROR_NO_MORE_FILES)
+		set_sync_error(GetLastError());
 	FindClose(fff);
 }
 
@@ -473,13 +503,14 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	}
 	{
 		DWORD wait_result;
+		DWORD wait_ms = mode == SYNC_MODE_PERIODIC ? 5000 : (mode == SYNC_MODE_SLEEP ? 0 : 60000);
 		ULONGLONG wait_deadline = GetTickCount64() + 60ULL * 60 * 1000;
 		do {
-			wait_result = WaitForSingleObject(mutex, mode == SYNC_MODE_PERIODIC ? 5000 : 60000);
+			wait_result = WaitForSingleObject(mutex, wait_ms);
 			if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_ABANDONED) break;
-			if (wait_result != WAIT_TIMEOUT ||
+			if (wait_result != WAIT_TIMEOUT || mode == SYNC_MODE_SLEEP ||
 				(mode == SYNC_MODE_PERIODIC && stop_event && WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT)) {
-				overall_error = wait_result == WAIT_TIMEOUT ? ERROR_OPERATION_ABORTED : GetLastError();
+				overall_error = wait_result == WAIT_TIMEOUT ? (mode == SYNC_MODE_SLEEP ? ERROR_BUSY : ERROR_OPERATION_ABORTED) : GetLastError();
 				CloseHandle(mutex);
 				if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
 				return overall_error;
@@ -500,6 +531,8 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	sync_any_error = FALSE;
 	sync_first_error = sync_error_count = 0;
 	sync_files_copied = sync_bytes_copied = sync_files_deleted = 0;
+	sync_deadline_tick = mode == SYNC_MODE_SLEEP ? GetTickCount64() + SYNC_SLEEP_BUDGET_MS : 0;
+	sync_deadline_reported = FALSE;
 
 	tok_priv.PrivilegeCount = 3;
 	tok_priv.Privileges[0].Attributes = tok_priv.Privileges[1].Attributes =
@@ -559,6 +592,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		lstrcpyW(&key_name[2], L"SyncFlags");
 		data_size = sizeof flags;
 		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&flags, &data_size) != ERROR_SUCCESS) flags = 0;
+		if (mode == SYNC_MODE_SLEEP && sync_deadline_expired()) { overall_error = ERROR_TIMEOUT; break; }
 		lstrcpyW(&key_name[2], L"SyncInterval");
 		sync_interval = 0;
 		data_size = sizeof sync_interval;
@@ -571,6 +605,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)image_file, &data_size) != ERROR_SUCCESS || !image_file[0]) continue;
 		image_file[_countof(image_file) - 1] = 0;
 		if (mode == SYNC_MODE_SHUTDOWN && !(flags & 1)) continue;
+		if (mode == SYNC_MODE_SLEEP && !(flags & SYNC_SLEEP_FLAG)) continue;
 		if (mode == SYNC_MODE_PERIODIC && !sync_interval) continue;
 		if (mode == SYNC_MODE_MANUAL && !flags && !sync_interval) continue;
 
@@ -704,8 +739,9 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 
 		scan_dir_copy(i, j);
 		/* Pruning is destructive. Do not remove destination-only entries unless
-		   the complete source traversal and every file replacement succeeded. */
-		if ((flags & 0x0c) == 0x0c && sync_error_count == 0)
+		   the complete source traversal and every file replacement succeeded.
+		   Suspend-time work deliberately skips pruning to keep the bounded pass focused. */
+		if (mode != SYNC_MODE_SLEEP && (flags & 0x0c) == 0x0c && sync_error_count == 0)
 			scan_dir_delete(i, j, FALSE);
 
 		if (mounted_image) {
@@ -715,6 +751,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		}
 
  disk_finished:
+		if (mode == SYNC_MODE_SLEEP) sync_deadline_expired();
 		if (mounted_image && ImScsiRemoveDeviceByMountPoint)
 			if (!ImScsiRemoveDeviceByMountPoint(NULL, temp_letter)) set_sync_error(GetLastError());
 		duration_ms = GetTickCount64() - start_tick;
@@ -743,10 +780,15 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 
 	RegCloseKey(reg_key);
 	if (overall_error == ERROR_SUCCESS && sync_any_error) overall_error = sync_first_error ? sync_first_error : ERROR_GEN_FAILURE;
-	if (overall_error == ERROR_SUCCESS && !processed_disks && mode == SYNC_MODE_MANUAL)
+	if (overall_error == ERROR_SUCCESS && !processed_disks &&
+		(mode == SYNC_MODE_MANUAL || mode == SYNC_MODE_SLEEP))
 		overall_error = ERROR_NOT_FOUND;
 
 stop:
+	if (mode == SYNC_MODE_SLEEP) {
+		sync_deadline_tick = 0;
+		sync_deadline_reported = FALSE;
+	}
 	if (buf) VirtualFree(buf, 0, MEM_RELEASE);
 	buf = NULL;
 	if (h_aimapi) FreeLibrary(h_aimapi);
@@ -797,6 +839,19 @@ static void recover_interrupted_syncs(void)
 	CloseHandle(mutex);
 }
 
+static DWORD WINAPI sleep_sync_thread(LPVOID lpParam)
+{
+	HANDLE wait_handles[2] = {stop_event, sleep_sync_request_event};
+	DWORD wait_result;
+	for (;;) {
+		wait_result = WaitForMultipleObjects(2, wait_handles, FALSE, INFINITE);
+		if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_FAILED) break;
+		if (wait_result == WAIT_OBJECT_0 + 1)
+			save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+	}
+	return 0;
+}
+
 static DWORD WINAPI periodic_sync_thread(LPVOID lpParam)
 {
 	while (!InterlockedCompareExchange(&shutdown_started, 0, 0) &&
@@ -828,6 +883,12 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 			return NO_ERROR;
 		}
 
+		case SERVICE_CONTROL_POWEREVENT:
+			if ((dwEventType == PBT_APMSUSPEND || dwEventType == PBT_APMRESUMECRITICAL) && sleep_sync_request_event &&
+				!InterlockedCompareExchange(&shutdown_started, 0, 0))
+				SetEvent(sleep_sync_request_event);
+			return NO_ERROR;
+
 		case SERVICE_CONTROL_STOP:
 			SetEvent(stop_event);
 
@@ -842,15 +903,20 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 
 static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 {
-	HANDLE periodic_thread;
+	HANDLE periodic_thread, sleep_thread;
 	SvcStatusHandle = RegisterServiceCtrlHandlerEx(L"", HandlerEx, NULL);
 	SetServiceStatus(SvcStatusHandle, &SvcStatus);
 	recover_interrupted_syncs();
 	periodic_thread = CreateThread(NULL, 0, periodic_sync_thread, NULL, 0, NULL);
+	sleep_thread = CreateThread(NULL, 0, sleep_sync_thread, NULL, 0, NULL);
 	WaitForSingleObject(stop_event, INFINITE);
 	if (periodic_thread) {
 		WaitForSingleObject(periodic_thread, INFINITE);
 		CloseHandle(periodic_thread);
+	}
+	if (sleep_thread) {
+		WaitForSingleObject(sleep_thread, INFINITE);
+		CloseHandle(sleep_thread);
 	}
 	SvcStatus.dwCurrentState = SERVICE_STOPPED;
 	SetServiceStatus(SvcStatusHandle, &SvcStatus);
@@ -869,8 +935,13 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 		exit_code = save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_MANUAL);
 	else {
 		stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
-		if (stop_event) StartServiceCtrlDispatcher(DispatchTable);
-		else exit_code = GetLastError();
+		sleep_sync_request_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+		if (stop_event && sleep_sync_request_event) StartServiceCtrlDispatcher(DispatchTable);
+		else {
+			exit_code = GetLastError();
+			if (stop_event) CloseHandle(stop_event);
+			if (sleep_sync_request_event) CloseHandle(sleep_sync_request_event);
+		}
 	}
 
 	ExitProcess(exit_code);

@@ -14,7 +14,10 @@
 
 ### `AIMtk-svc/AIMtk-svc.c`
 
-- Added synchronization modes for shutdown, manual, and periodic work.
+- Added synchronization modes for shutdown, manual, periodic, and suspend notifications.
+- Added a per-profile `SyncFlags` bit (`0x10`) for best-effort synchronization on `PBT_APMSUSPEND`. The helper service advertises `SERVICE_ACCEPT_POWEREVENT`; its `HandlerEx` callback queues a request to a dedicated worker and returns promptly, following [Microsoft's service-handler guidance](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nc-winsvc-lphandler_function_ex).
+- Suspend passes use a nonblocking synchronization-mutex acquisition, skip profiles without the suspend flag, skip destructive pruning, and stop starting new traversal/file-copy operations after a 1.2-second budget. Regular files are copied to temporary siblings and committed only after copy completion and `FlushFileBuffers`; a timed-out in-progress file is not installed over the existing destination.
+- The 1.2-second budget is a worker-side traversal target, not a hard I/O deadline or a guarantee that synchronization finishes before the power transition. Microsoft says `HandlerEx` should return promptly rather than perform lengthy work, so the service does not wait for its worker in the control callback. Windows documents approximately two seconds for `PBT_APMSUSPEND` handling, but it does not promise to wait for a service's queued worker; the worker may be suspended mid-run and continue after resume. The service also queues a pass on `PBT_APMRESUMECRITICAL`, covering the critical-suspend path where no pre-suspend notification was delivered. A synchronous filesystem, image-mount, or driver operation can itself block beyond the worker budget, and abrupt power loss still provides no recovery notification. The feature does not veto sleep and is not a durability guarantee. Use manual or periodic synchronization for large datasets.
 - Added a named mutex (`Global\\AIMtkSyncMutex`) to serialize manual, periodic, and shutdown synchronization.
 - Added periodic synchronization at configurable intervals of 5, 15, 30, or 60 minutes. The service checks once per minute; a failed periodic run can therefore be retried on a subsequent minute tick rather than waiting for the full interval again.
 - Kept shutdown synchronization as a separate policy. Only profiles with the shutdown flag are processed at shutdown.
@@ -38,20 +41,21 @@
 
 ### `RamDiskUI/RamDiskUI.c`
 
+- Added a per-profile Data-tab checkbox for best-effort sync on sleep/hibernation, stored in `SyncFlags` bit `0x10`.
 - Added `SyncInterval` to the set of profile-persisted synchronization settings.
 - Added the periodic interval selector and synchronization status display to the Data tab.
 - Displays status, last error, interruption warning, last successful run, files copied, and bytes copied. Status is refreshed while the Data tab is active.
 - Resolves status values for the selected drive or numbered mount-point profile.
 - Checks errors while copying profile registry values and warns if profile settings could not be completely saved.
 - Includes manual-only synchronization profiles when copying synchronization settings.
-- Starts/configures the helper service when shutdown synchronization or periodic synchronization is enabled. Manual-only synchronization can run directly and does not require the service to remain installed.
+- Starts/configures the helper service when shutdown synchronization, suspend-time synchronization, or periodic synchronization is enabled. Manual-only synchronization can run directly and does not require the service to remain installed.
 - Sets the helper service preshutdown timeout to one hour for both newly created and existing service installations.
 - Reports a nonzero manual synchronization process exit code to the user.
 
 ### `RamDiskUI/resource.h` and `RamDiskUI/resource.rc`
 
-- Added the periodic interval combo-box resource ID and synchronization status control.
-- Expanded the Data tab to include interval selection and status text.
+- Added the suspend-sync checkbox resource ID, periodic interval combo-box resource ID, and synchronization status control.
+- Expanded the Data tab to include the sleep/hibernate option, interval selection, and status text.
 - Retained the Monitoring tab and telemetry controls from the previous increment.
 
 ## Synchronization semantics and limitations
@@ -60,7 +64,7 @@
 2. When the existing “delete removed data” and Archive-related flags are both enabled, the service performs the copy traversal first and runs the deletion/pruning scan only if that disk's full copy traversal completed without recorded errors. A failed copy therefore leaves destination-only entries untouched. During pruning, unexpected source-query failures (including access denied) are treated as unknown state; the corresponding destination entry is preserved and the sync is reported as failed. Only explicit file/path-not-found results authorize deletion. During copy traversal, if a destination child directory is a reparse point while the matching source entry is an ordinary directory, the service records `ERROR_CANT_ACCESS_FILE` and skips that subtree rather than following the destination junction/symlink. Unexpected destination attribute-query failures also stop traversal at that entry. This prevents recursive writes outside the configured destination subtree through a stale or unexpected child reparse point. The explicitly configured destination root itself is not subject to this child-entry guard and may intentionally be a mount point or junction. This is not a whole-directory transaction: successful per-file replacements completed before a later copy error remain committed, and a failure during the pruning pass can still leave a partial deletion set. Back up important data before enabling deletion synchronization.
 3. Archive-attribute incremental synchronization is file-level. It is not block-level, sector-level, or a transactional differencing-image format.
 4. Periodic synchronization is a scheduled full traversal that uses the existing Archive-attribute option when enabled. It does not implement journal-based change tracking.
-5. Synchronization before sleep or hibernation is not added in this increment.
+5. The Data tab can queue best-effort synchronization when the system is about to sleep/hibernate. The service handles `SERVICE_CONTROL_POWEREVENT` / `PBT_APMSUSPEND` and signals a dedicated worker; `HandlerEx` returns promptly as recommended by Microsoft. The worker uses a 1.2-second traversal budget and does not veto sleep. Because Windows need not wait for that worker, it may be suspended during the transition and continue after resume. The service also queues a pass on `PBT_APMRESUMECRITICAL` when Windows reports a critical suspend that had no pre-suspend notification. Abrupt power loss cannot be recovered this way. Individual filesystem or driver calls cannot be preempted by the budget. The older `PBT_APMQUERYSUSPEND` veto mechanism is unsupported beginning with Windows Vista. Use manual or periodic sync for large datasets; suspend sync is only a last-chance best effort.
 6. The service can identify an operation that was left in `RUNNING` state, but it cannot infer whether the last individual destination file was fully durable if power was lost during storage-device/controller caching. `FlushFileBuffers` and write-through replacement reduce, but do not eliminate, hardware-level risks.
 7. An orphan temporary sibling can remain after an abrupt termination. The code deliberately avoids deleting arbitrary files that merely resemble temporary files.
 8. `SyncFilesDeleted` counts deleted files and directory entries, not files alone.
@@ -74,13 +78,14 @@
 2. Test folder-backed synchronization with shutdown save disabled and manual save only.
 3. Test 5-, 15-, 30-, and 60-minute periodic settings; verify the service starts only when an automatic policy is configured.
 4. Test shutdown save independently of periodic save.
-5. Use Archive-only mode: synchronize a new/modified file, confirm the source Archive bit is cleared only on success, then modify the file again and confirm it is selected on the next pass.
-6. Test source file changing during a copy; expect an error and an Archive bit left set for retry.
-7. Test a locked destination, access denied, full destination volume, missing image, wrong source volume, and an image-unmount failure.
-8. Test interruption by terminating a test synchronization process; on the next service start, confirm a stale `RUNNING` record is marked failed/interrupted.
-9. Test the delete-removed-data option with disposable source/destination trees. Inject a copy failure (for example, destination volume full) and verify that no destination-only entries are pruned during that run. Inject a source-query access-denied error during pruning and verify that the affected destination entry and subtree are preserved while the sync reports failure. Add a destination junction beneath the destination root where the corresponding source entry is an ordinary directory; verify that synchronization fails, leaves the junction and its external target contents unchanged, and does not recurse or prune through the link. Remove the junction, retry, and verify that entries confirmed missing are removed. Remember that per-file replacements and a pruning pass are not a single whole-directory transaction.
-10. Verify all registry status values and compare copied files, alternate streams, timestamps, ACLs, and file attributes against the expected source state.
-11. Repeat with mount-point profiles as well as drive-letter profiles.
+5. Enable suspend sync for a small folder-backed profile. Exercise sleep and hibernation; after resume, verify that the queued worker completes and records success when the target is writable. Do not assume the save finished before the transition.
+6. Repeat with a deliberately slow or large file copy. Verify that the worker stops starting new operations after its traversal budget expires and does not replace the destination with the unfinished temporary copy. Confirm that the OS proceeds into sleep; the worker may be paused and resume later, so this test does not prove that the pass completed before suspension.
+7. Test Archive-only mode: synchronize a new/modified file, confirm the source Archive bit is cleared only on success, then modify the file again and confirm it is selected on the next pass.
+8. Test source file changing during a copy; expect an error and an Archive bit left set for retry.
+9. Test a locked destination, access denied, full destination volume, missing image, wrong source volume, and an image-unmount failure.
+10. Test interruption by terminating a test synchronization process; on the next service start, confirm a stale `RUNNING` record is marked failed/interrupted.
+11. Test the delete-removed-data option with disposable source/destination trees. Inject a copy failure (for example, destination volume full) and verify that no destination-only entries are pruned during that run. Inject a source-query access-denied error during pruning and verify that the affected destination entry and subtree are preserved while the sync reports failure. Add a destination junction beneath the destination root where the corresponding source entry is an ordinary directory; verify that synchronization fails, leaves the junction and its external target contents unchanged, and does not recurse or prune through the link. Remove the junction, retry, and verify that entries confirmed missing are removed. Remember that per-file replacements and a pruning pass are not a single whole-directory transaction.
+12. Verify all registry status values and compare copied files, alternate streams, timestamps, ACLs, and file attributes against the expected source state. Repeat with mount-point profiles as well as drive-letter profiles.
 
 ## Files retained from the monitoring increment
 
