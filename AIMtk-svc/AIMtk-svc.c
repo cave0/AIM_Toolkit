@@ -684,8 +684,11 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		j = lstrlenW(path_dest);
 		base_dest = path_dest + j;
 
-		if ((flags & 0x0c) == 0x0c) scan_dir_delete(i, j, FALSE);
 		scan_dir_copy(i, j);
+		/* Pruning is destructive. Do not remove destination-only entries unless
+		   the complete source traversal and every file replacement succeeded. */
+		if ((flags & 0x0c) == 0x0c && sync_error_count == 0)
+			scan_dir_delete(i, j, FALSE);
 
 		if (mounted_image) {
 			if (!ImScsiRemoveDeviceByMountPoint(NULL, temp_letter))
