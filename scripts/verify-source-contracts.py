@@ -64,6 +64,9 @@ def main() -> int:
     require(manifest, r"requireAdministrator", "UI elevation required for control mapping")
     require(notes, r"NTFS", "documented first-release NTFS scope")
     require(notes, r"Required Windows test matrix before deployment", "documented Windows runtime test matrix")
+    require(ramdyn, r"scan_dir_copy\(i,\s*j\);\s*/\* Pruning is destructive\.", "copy traversal precedes destructive pruning")
+    require(ramdyn, r"if\s*\(\(flags\s*&\s*0x0c\)\s*==\s*0x0c\s*&&\s*sync_error_count\s*==\s*0\)\s*scan_dir_delete\(i,\s*j,\s*FALSE\)", "pruning is skipped after copy errors")
+    require(notes, r"destination-only entries untouched", "documented prune-after-success semantics")
 
     # Model the shared C structure using fixed-width Windows scalar sizes.
     # The x64 ABI must remain stable across RamDyn and RamDiskUI builds.
