@@ -50,7 +50,7 @@ Source-level review was performed against the supplied AIM Toolkit and Arsenal I
 - Virtual allocation mode, AWE mode, and large-page mode (where available).
 - 512-byte and 4-KiB logical sectors; multiple valid NTFS cluster sizes.
 - Concurrent read/write/UNMAP and active background cleanup while extending.
-- Folder-mounted cleaner startup with a valid volume mount point, then with the mount path removed, inaccessible, retargeted to a non-volume junction, and with a failed/truncated reparse query. Invalid cases must stop the optional cleaner without using an invalid path or writing outside its local stack buffer.
+- Folder-mounted cleaner startup with a valid volume mount point, then with the mount path removed, inaccessible, retargeted to a non-volume junction, and with a failed volume-name resolution. Invalid cases must stop the optional cleaner without using an invalid path or writing outside its local stack buffer.
 - One normal increment, repeated increments, an increment that stays within the current RamDyn block count, a request that crosses a RamDyn block boundary, and a request at the MBR size limit.
 - Invalid alignment, non-NTFS volume, image-backed disk, GPT, multi-partition disk, and unsupported volume extent: all must fail before driver extension.
 - Fault injection at driver extension, drive-size refresh, partition growth, and NTFS extension; confirm the reported Failed/Partial classification and document manual recovery for partial states.
