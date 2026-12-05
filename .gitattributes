@@ -1,0 +1,18 @@
+* -text
+*.c text eol=crlf
+*.h text eol=crlf
+*.rc text eol=crlf
+*.bat text eol=crlf
+*.txt text eol=crlf
+*.manifest text eol=crlf
+*.md text eol=lf
+*.py text eol=lf
+*.ps1 text eol=crlf
+*.yml text eol=lf
+*.patch text eol=lf
+*.ico binary
+*.cab binary
+*.7z binary
+*.zip binary
+*.exe binary
+*.dll binary
