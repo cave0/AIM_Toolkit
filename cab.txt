@@ -17,22 +17,7 @@ files\RamDiskUI.exe
 files\RamDyn.exe
 
 .Set DestinationDir=lang
-install\lang\brazilian-portuguese.txt
 install\lang\english.txt
-install\lang\finnish.txt
-install\lang\french.txt
-install\lang\german.txt
-install\lang\hungarian.txt
-install\lang\italian.txt
-install\lang\japanese.txt
-install\lang\korean.txt
-install\lang\polish.txt
-install\lang\russian.txt
-install\lang\schinese.txt
-install\lang\spanish.txt
-install\lang\swedish.txt
-install\lang\tchinese.txt
-install\lang\turkish.txt
 
 .Set DestinationDir=driver\Win10
 files\driver\Win10\phdskmnt.cat
