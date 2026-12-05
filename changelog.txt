@@ -1,0 +1,76 @@
+Version 20261205
+- RamDyn.exe: added optional NUMA-node preference for Virtual, AWE and large-page allocation
+- RamDiskUI.exe: added NUMA preference to dynamic RAM-disk profiles and Monitoring tab
+
+Version 20260420
+- RamDyn.exe: increased size of parameters that can be passed to format.com
+- fix in the uninstaller: files of the driver were not removed
+- updated aim_cli.exe
+
+Version 20260303
+- fix in AIMtk-Dlg.exe: for unmounting, CDROM drive type was not recognized as an AIM drive
+
+Version 20260224
+- RamDyn.exe: low system memory now pauses the request and generates a warning instead of cancelling the request
+- RamDyn.exe: added a "retry" button in case of memory allocation error
+- now compiled with MinGW 16.0.1
+
+Version 20251223
+- fix in MountImg.exe: removable disks were always read-only
+
+Version 20251027
+- fix in MountImg.exe: mounting failed (regression from 20251015)
+
+Version 20251022
+- driver updated
+- updated polish translation
+
+Version 20251015
+- dynamic ramdisks: added large-page memory allocations
+- updated driver and aim_cli.exe
+- RamDiskUI.exe and RamDyn.exe: improved ramdisk creation reliability
+
+Version 20250818
+- added japanese language
+
+Version 20250726
+- driver updated
+- fix in the uninstaller: context menu options were not removed
+
+Version 20250713
+- driver updated
+- fix in AIMtk-Dlg.exe: 2 bugs in the case unmount and save in an image file: bad disk number and .txt file not removed
+
+Version 20250705
+- fix in RamDiskUI.exe: in some cases, "Run after mounting" did not work at Windows boot
+
+Version 20250521
+- added polish language
+- fix in RamDiskUI.exe and RamDyn.exe: some systems (e.g. Server 2025) could create the virtual disk in read-only
+- fixed various issues in the uninstaller
+- now compiled with MinGW 15.1.1
+
+Version 20250426
+- fix in RamDiskUI.exe and RamDyn.exe: mounting could randomly fail
+- RamDiskUI.exe: improved handling of ShellHWDetection
+
+Version 20250418
+- fix in RamDiskUI.exe: settings of "Fixed Media" and "Use 4KB Sector Size" were not saved
+- fix in RamDiskUI.exe: an error could occur when unmounting a drive during its creation
+
+Version 20250417
+- driver updated
+- RamDiskUI.exe and RamDyn.exe: rewritten mounting procedure, now relies on AIM API instead of aim_ll
+- RamDiskUI.exe: replaced "Additional Parameters" by "Fixed Media" and "Use 4KB Sector Size" options
+- fix in RamDiskUI.exe: unwanted format prompts could appear while creating a ramdisk
+
+Version 20250227
+- right-clicking on a drive letter now allow to save the content in any supported format
+- fix in RamDyn.exe: the cleanup function can now work with a mount point folder
+- fixed various issues with mount point folders in RamDiskUI.exe and MountImg.exe
+
+Version 20250218
+- restored all language files
+
+Version 20250212
+- first beta release

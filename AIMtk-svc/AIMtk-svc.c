@@ -1,0 +1,856 @@
+#include <windows.h>
+#include <wtsapi32.h>
+#include <winternl.h>
+#include <ntstatus.h>
+#include <intrin.h>
+#pragma GCC diagnostic ignored "-Wunknown-pragmas"
+#include "..\inc\common.h"
+
+static ULONGLONG (WINAPI *ImScsiSetAPIFlags)(ULONGLONG);
+static BOOL (WINAPI *ImScsiCreateDevice)(HWND, HANDLE, PDEVICE_NUMBER, PLARGE_INTEGER, LPDWORD, PLARGE_INTEGER, LPDWORD, LPCWSTR, BOOL, LPWSTR, BOOL);
+static BOOL (WINAPI *ImScsiRemoveDeviceByMountPoint)(HWND, LPCWSTR);
+
+#define DEF_BUFFER_SIZE (1 << 20)
+#define SYNC_MODE_SHUTDOWN 1
+#define SYNC_MODE_MANUAL 2
+#define SYNC_MODE_PERIODIC 3
+#define SYNC_STATUS_RUNNING 1
+#define SYNC_STATUS_SUCCESS 2
+#define SYNC_STATUS_FAILED 3
+#define PERIODIC_CHECK_MS 60000
+
+static HANDLE stop_event = NULL;
+static SERVICE_STATUS_HANDLE SvcStatusHandle;
+static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN, NO_ERROR, 0, 0, 3600000};
+
+static WCHAR *path_source, *path_dest, *base_source, *base_dest;
+static WCHAR *excluded_list[(500 + 1) / 3 + 1] = {};
+static DWORD flags;
+static void *buf;
+static ULONGLONG sync_files_copied, sync_bytes_copied, sync_files_deleted;
+static DWORD sync_first_error, sync_error_count;
+static BOOL sync_any_error;
+static volatile LONG shutdown_started;
+
+static void set_sync_error(DWORD error)
+{
+	if (!error) error = ERROR_GEN_FAILURE;
+	if (!sync_first_error) sync_first_error = error;
+	sync_error_count++;
+	sync_any_error = TRUE;
+}
+
+static void set_disk_value(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR value_suffix,
+	DWORD value_type, const void *value_data, DWORD value_size)
+{
+	WCHAR value_name[64];
+	if (disk_key == wanted_drive && disk_key >= L'A' && disk_key <= L'Z')
+		lstrcpynW(value_name, value_suffix, _countof(value_name));
+	else {
+		value_name[0] = disk_key;
+		value_name[1] = L'_';
+		lstrcpynW(value_name + 2, value_suffix, _countof(value_name) - 2);
+	}
+	RegSetValueExW(key, value_name, 0, value_type, (const BYTE*)value_data, value_size);
+}
+
+static void set_disk_dword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, DWORD value)
+{
+	set_disk_value(key, disk_key, wanted_drive, suffix, REG_DWORD, &value, sizeof value);
+}
+
+static void set_disk_qword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, ULONGLONG value)
+{
+	set_disk_value(key, disk_key, wanted_drive, suffix, REG_QWORD, &value, sizeof value);
+}
+
+static void append_hex8(WCHAR *destination, DWORD value)
+{
+	static const WCHAR digits[] = L"0123456789ABCDEF";
+	int i;
+	for (i = 7; i >= 0; i--) {
+		destination[i] = digits[value & 0xf];
+		value >>= 4;
+	}
+}
+
+static ULONGLONG get_filetime_value(const FILETIME *ft)
+{
+	ULARGE_INTEGER value;
+	value.LowPart = ft->dwLowDateTime;
+	value.HighPart = ft->dwHighDateTime;
+	return value.QuadPart;
+}
+
+static void write_disk_sync_status(HKEY key, WCHAR disk_key, DWORD wanted_drive,
+	DWORD status, DWORD error, ULONGLONG started, ULONGLONG duration_ms)
+{
+	FILETIME now;
+	GetSystemTimeAsFileTime(&now);
+	set_disk_qword(key, disk_key, wanted_drive, L"SyncLastAttempt", started);
+	set_disk_qword(key, disk_key, wanted_drive, L"SyncLastDurationMs", duration_ms);
+	set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesCopied", sync_files_copied);
+	set_disk_qword(key, disk_key, wanted_drive, L"SyncBytesCopied", sync_bytes_copied);
+	set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesDeleted", sync_files_deleted);
+	set_disk_dword(key, disk_key, wanted_drive, L"SyncErrorCount", sync_error_count);
+	set_disk_dword(key, disk_key, wanted_drive, L"SyncLastError", error);
+	set_disk_dword(key, disk_key, wanted_drive, L"SyncStatus", status);
+	if (status == SYNC_STATUS_SUCCESS)
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncLastSuccess", get_filetime_value(&now));
+}
+
+
+static BOOL copy_file(BOOL is_directory)
+{
+	DWORD bytes_read = 0, bytes_written = 0, dest_attrib, source_access;
+	void *read_context = NULL, *write_context = NULL;
+	FILE_BASIC_INFORMATION source_basic, current_basic;
+	IO_STATUS_BLOCK iosb;
+	LARGE_INTEGER source_size;
+	ULONGLONG file_bytes_copied = 0;
+	WCHAR temp_path[32768];
+	HANDLE source_handle = INVALID_HANDLE_VALUE, dest_handle = INVALID_HANDLE_VALUE;
+	BOOL source_basic_ok = FALSE, success = FALSE, temp_created = FALSE;
+	BOOL dest_attr_changed = FALSE, error_reported = FALSE;
+	DWORD error = ERROR_SUCCESS;
+	int attempt, parent_length;
+	WCHAR *last_slash;
+
+	source_access = GENERIC_READ | ACCESS_SYSTEM_SECURITY;
+	if (!is_directory && (flags & 2)) source_access |= FILE_WRITE_ATTRIBUTES;
+	source_handle = CreateFileW(path_source, source_access,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+	if (source_handle == INVALID_HANDLE_VALUE) {
+		set_sync_error(GetLastError());
+		return FALSE;
+	}
+
+	source_basic_ok = NtQueryInformationFile(source_handle, &iosb, &source_basic,
+		sizeof source_basic, FileBasicInformation) == STATUS_SUCCESS;
+	if (!source_basic_ok) {
+		error = ERROR_GEN_FAILURE;
+		goto cleanup;
+	}
+	if (!is_directory) {
+		if (!GetFileSizeEx(source_handle, &source_size)) {
+			error = GetLastError();
+			goto cleanup;
+		}
+	}
+
+	dest_attrib = GetFileAttributesW(path_dest);
+	if (is_directory) {
+		dest_handle = CreateFileW(path_dest,
+			GENERIC_WRITE | WRITE_OWNER | WRITE_DAC | ACCESS_SYSTEM_SECURITY,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	} else {
+		last_slash = path_dest;
+		while (*last_slash) last_slash++;
+		while (last_slash > path_dest && last_slash[-1] != L'\\') last_slash--;
+		if (last_slash == path_dest) {
+			error = ERROR_INVALID_NAME;
+			goto cleanup;
+		}
+		parent_length = (int)(last_slash - path_dest);
+		if (parent_length + 34 >= (int)_countof(temp_path)) {
+			error = ERROR_FILENAME_EXCED_RANGE;
+			goto cleanup;
+		}
+		memcpy(temp_path, path_dest, parent_length * sizeof(WCHAR));
+		for (attempt = 0; attempt < 16; attempt++) {
+			WCHAR *temp_name = temp_path + parent_length;
+			memcpy(temp_name, L".~aimtk-sync-", 13 * sizeof(WCHAR));
+			append_hex8(temp_name + 13, GetCurrentProcessId());
+			temp_name[21] = L'-';
+			append_hex8(temp_name + 22, GetTickCount() + attempt);
+			lstrcpyW(temp_name + 30, L".tmp");
+			dest_handle = CreateFileW(temp_path,
+				GENERIC_WRITE | WRITE_OWNER | WRITE_DAC | ACCESS_SYSTEM_SECURITY,
+				0, NULL, CREATE_NEW,
+				FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+			if (dest_handle != INVALID_HANDLE_VALUE) {
+				temp_created = TRUE;
+				break;
+			}
+			if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS)
+				break;
+		}
+	}
+	if (dest_handle == INVALID_HANDLE_VALUE) {
+		error = GetLastError();
+		goto cleanup;
+	}
+
+	do {
+		if (!BackupRead(source_handle, buf, DEF_BUFFER_SIZE, &bytes_read, FALSE, TRUE, &read_context)) {
+			error = GetLastError();
+			break;
+		}
+		if (!bytes_read) {
+			success = TRUE;
+			break;
+		}
+		if (!BackupWrite(dest_handle, buf, bytes_read, &bytes_written, FALSE, TRUE, &write_context)) {
+			error = GetLastError();
+			break;
+		}
+		if (bytes_written != bytes_read) {
+			error = ERROR_WRITE_FAULT;
+			break;
+		}
+		file_bytes_copied += bytes_written;
+	} while (TRUE);
+
+	if (read_context && !BackupRead(source_handle, NULL, 0, NULL, TRUE, FALSE, &read_context)) {
+		if (success) error = GetLastError();
+		success = FALSE;
+	}
+	if (write_context && !BackupWrite(dest_handle, NULL, 0, NULL, TRUE, FALSE, &write_context)) {
+		if (success) error = GetLastError();
+		success = FALSE;
+	}
+
+	/* Do not replace a good destination with a file that changed while being read. */
+	if (success && !is_directory) {
+		LARGE_INTEGER current_size;
+		if (NtQueryInformationFile(source_handle, &iosb, &current_basic,
+			sizeof current_basic, FileBasicInformation) != STATUS_SUCCESS ||
+			!GetFileSizeEx(source_handle, &current_size) ||
+			current_size.QuadPart != source_size.QuadPart ||
+			current_basic.LastWriteTime.QuadPart != source_basic.LastWriteTime.QuadPart ||
+			current_basic.ChangeTime.QuadPart != source_basic.ChangeTime.QuadPart) {
+			error = ERROR_RETRY;
+			success = FALSE;
+		}
+	}
+	if (success && source_basic_ok &&
+		NtSetInformationFile(dest_handle, &iosb, &source_basic, sizeof source_basic,
+			FileBasicInformation) != STATUS_SUCCESS) {
+		error = ERROR_GEN_FAILURE;
+		success = FALSE;
+	}
+	if (success && !is_directory && !FlushFileBuffers(dest_handle)) {
+		error = GetLastError();
+		success = FALSE;
+	}
+
+	CloseHandle(dest_handle);
+	dest_handle = INVALID_HANDLE_VALUE;
+
+	if (success && !is_directory) {
+		if (dest_attrib != INVALID_FILE_ATTRIBUTES && (dest_attrib & FILE_ATTRIBUTE_READONLY)) {
+			if (!SetFileAttributesW(path_dest, dest_attrib & ~FILE_ATTRIBUTE_READONLY)) {
+				error = GetLastError();
+				success = FALSE;
+			} else dest_attr_changed = TRUE;
+		}
+		if (success && !MoveFileExW(temp_path, path_dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+			error = GetLastError();
+			success = FALSE;
+		}
+		if (success) temp_created = FALSE;
+		else if (dest_attr_changed) SetFileAttributesW(path_dest, dest_attrib);
+	}
+
+	if (success) {
+		if (!is_directory) {
+			sync_files_copied++;
+			sync_bytes_copied += file_bytes_copied;
+		}
+		SvcStatus.dwCheckPoint++;
+		if (SvcStatusHandle) SetServiceStatus(SvcStatusHandle, &SvcStatus);
+
+		/* Clear Archive only after a successful copy and only when the source
+		   timestamps did not change while it was being copied. */
+		if (!is_directory && (flags & 2) && source_basic_ok &&
+			(source_basic.FileAttributes & FILE_ATTRIBUTE_ARCHIVE)) {
+			LARGE_INTEGER current_size;
+			if (NtQueryInformationFile(source_handle, &iosb, &current_basic,
+				sizeof current_basic, FileBasicInformation) != STATUS_SUCCESS ||
+				!GetFileSizeEx(source_handle, &current_size)) {
+				set_sync_error(ERROR_GEN_FAILURE);
+			} else if (current_size.QuadPart != source_size.QuadPart ||
+				current_basic.LastWriteTime.QuadPart != source_basic.LastWriteTime.QuadPart ||
+				current_basic.ChangeTime.QuadPart != source_basic.ChangeTime.QuadPart) {
+				/* The file changed during the copy. Keep its Archive bit set so a
+				   later pass retries it, and do not report a clean synchronization. */
+				set_sync_error(ERROR_RETRY);
+			} else if (current_basic.FileAttributes & FILE_ATTRIBUTE_ARCHIVE) {
+				current_basic.FileAttributes &= ~FILE_ATTRIBUTE_ARCHIVE;
+				if (NtSetInformationFile(source_handle, &iosb, &current_basic,
+					sizeof current_basic, FileBasicInformation) != STATUS_SUCCESS)
+					set_sync_error(ERROR_ACCESS_DENIED);
+			}
+		}
+	} else {
+		set_sync_error(error ? error : ERROR_GEN_FAILURE);
+		error_reported = TRUE;
+	}
+
+cleanup:
+	if (dest_handle != INVALID_HANDLE_VALUE) CloseHandle(dest_handle);
+	if (temp_created) {
+		SetFileAttributesW(temp_path, FILE_ATTRIBUTE_NORMAL);
+		if (!DeleteFileW(temp_path) && GetLastError() != ERROR_FILE_NOT_FOUND)
+			set_sync_error(GetLastError());
+	}
+	if (dest_attr_changed && !success && !SetFileAttributesW(path_dest, dest_attrib))
+		set_sync_error(GetLastError());
+	if (source_handle != INVALID_HANDLE_VALUE) CloseHandle(source_handle);
+	if (error && !error_reported) set_sync_error(error);
+	return success;
+}
+
+static void scan_dir_copy(int index_source, int index_dest)
+{
+	WIN32_FIND_DATA entry;
+	HANDLE fff;
+	DWORD attrib, error;
+	int name_size, i;
+
+	*(ULONG*)(path_source + index_source) = '*';
+	if ((fff = FindFirstFileW(path_source, &entry)) == INVALID_HANDLE_VALUE) {
+		error = GetLastError();
+		if (error != ERROR_FILE_NOT_FOUND && error != ERROR_NO_MORE_FILES)
+			set_sync_error(error);
+		return;
+	}
+	do {
+		name_size = lstrlenW(entry.cFileName) + 1;
+		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
+			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
+			continue;
+		}
+		memcpy(&path_source[index_source], entry.cFileName, name_size * sizeof(WCHAR));
+		memcpy(&path_dest[index_dest], entry.cFileName, name_size * sizeof(WCHAR));
+		if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			if (entry.cFileName[0] == '.' && (!entry.cFileName[1] ||
+				(entry.cFileName[1] == '.' && !entry.cFileName[2]))) continue;
+			i = 0;
+			while (excluded_list[i] && lstrcmpiW(base_source, excluded_list[i])) i++;
+			if (excluded_list[i]) continue;
+
+			attrib = GetFileAttributesW(path_dest);
+			if (attrib != INVALID_FILE_ATTRIBUTES && (attrib & FILE_ATTRIBUTE_DIRECTORY)) {
+				if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+					if (!RemoveDirectoryW(path_dest) && GetLastError() != ERROR_PATH_NOT_FOUND &&
+						GetLastError() != ERROR_FILE_NOT_FOUND)
+						set_sync_error(GetLastError());
+					if (!CreateDirectoryW(path_dest, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+						set_sync_error(GetLastError());
+					else copy_file(TRUE);
+				}
+			} else {
+				if (attrib != INVALID_FILE_ATTRIBUTES) {
+					if ((attrib & FILE_ATTRIBUTE_READONLY) &&
+						!SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
+						set_sync_error(GetLastError());
+					if (!DeleteFileW(path_dest) && GetLastError() != ERROR_FILE_NOT_FOUND)
+						set_sync_error(GetLastError());
+				}
+				if (!CreateDirectoryW(path_dest, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+					set_sync_error(GetLastError());
+				else copy_file(TRUE);
+			}
+
+			if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+			*(ULONG*)(path_source + index_source + name_size - 1) = '\\';
+			*(ULONG*)(path_dest + index_dest + name_size - 1) = '\\';
+			scan_dir_copy(index_source + name_size, index_dest + name_size);
+		} else if (!(flags & 2) || (entry.dwFileAttributes & FILE_ATTRIBUTE_ARCHIVE)) {
+			copy_file(FALSE);
+		}
+	} while (FindNextFileW(fff, &entry));
+	if (GetLastError() != ERROR_NO_MORE_FILES) set_sync_error(GetLastError());
+	FindClose(fff);
+}
+
+static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
+{
+	WIN32_FIND_DATA entry;
+	HANDLE fff;
+	DWORD source_attrib, source_error;
+	BOOL source_exist;
+	int name_size, i;
+
+	*(ULONG*)(path_dest + index_dest) = '*';
+	if ((fff = FindFirstFileW(path_dest, &entry)) == INVALID_HANDLE_VALUE) {
+		DWORD error = GetLastError();
+		if (error != ERROR_FILE_NOT_FOUND && error != ERROR_NO_MORE_FILES)
+			set_sync_error(error);
+		return;
+	}
+	do {
+		name_size = lstrlenW(entry.cFileName) + 1;
+		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
+			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
+			continue;
+		}
+		memcpy(&path_source[index_source], entry.cFileName, name_size * sizeof(WCHAR));
+		memcpy(&path_dest[index_dest], entry.cFileName, name_size * sizeof(WCHAR));
+		source_attrib = GetFileAttributesW(path_source);
+		source_error = source_attrib == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+		if (source_attrib == INVALID_FILE_ATTRIBUTES && source_error != ERROR_PATH_NOT_FOUND &&
+			source_error != ERROR_FILE_NOT_FOUND) set_sync_error(source_error);
+		source_exist = source_attrib != INVALID_FILE_ATTRIBUTES ||
+			(source_error != ERROR_PATH_NOT_FOUND && source_error != ERROR_FILE_NOT_FOUND);
+		if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			if (entry.cFileName[0] == '.' && (!entry.cFileName[1] || (entry.cFileName[1] == '.' && !entry.cFileName[2]))) continue;
+			i = 0;
+			while (excluded_list[i] && lstrcmpiW(base_dest, excluded_list[i])) i++;
+			if (excluded_list[i]) continue;
+			if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+				*(ULONG*)(path_source + index_source + name_size - 1) = '\\';
+				*(ULONG*)(path_dest + index_dest + name_size - 1) = '\\';
+				scan_dir_delete(index_source + name_size, index_dest + name_size,
+					del_recurs || (source_exist && (source_attrib & FILE_ATTRIBUTE_REPARSE_POINT)));
+			}
+			if (del_recurs || !source_exist || !(source_attrib & FILE_ATTRIBUTE_DIRECTORY) ||
+				(!(source_attrib & FILE_ATTRIBUTE_REPARSE_POINT) && (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
+				path_dest[index_dest + name_size - 1] = 0;
+				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
+					set_sync_error(GetLastError());
+				if (RemoveDirectoryW(path_dest)) sync_files_deleted++;
+				else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
+					set_sync_error(GetLastError());
+			}
+		}
+		else if (del_recurs || !source_exist) {
+			if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
+				set_sync_error(GetLastError());
+			if (DeleteFileW(path_dest)) sync_files_deleted++;
+			else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
+				set_sync_error(GetLastError());
+		}
+	} while (FindNextFileW(fff, &entry));
+	if (GetLastError() != ERROR_NO_MORE_FILES) set_sync_error(GetLastError());
+	FindClose(fff);
+}
+
+static DWORD __stdcall save_ramdisk(LPVOID lpParam)
+{
+	HMODULE h_aimapi = NULL;
+	HKEY reg_key;
+	DWORD wanted_drive = 'R', drive_mask, data_size, attrib, sync_interval, stored_status;
+	DWORD reg_volume_id, volume_id, create_flags = IMSCSI_TYPE_FILE | IMSCSI_DEVICE_TYPE_HD;
+	DWORD mode = (DWORD)(ULONG_PTR)lpParam;
+	BOOL dest_is_dir, mounted_image, disk_error;
+	WCHAR key_name[64], temp_letter[4];
+	WCHAR mount_point[MAX_PATH + 1], image_file[MAX_PATH + 1], *sync_excluded;
+	HANDLE token = INVALID_HANDLE_VALUE, mutex = NULL;
+	FILETIME now_ft;
+	ULONGLONG last_success, start_tick, duration_ms;
+	struct {DWORD PrivilegeCount; LUID_AND_ATTRIBUTES Privileges[3];} tok_priv;
+	int i, j, processed_disks = 0;
+	DWORD overall_error = ERROR_SUCCESS;
+
+	if (!mode) mode = SYNC_MODE_MANUAL;
+	mutex = CreateMutexW(NULL, FALSE, L"Global\\AIMtkSyncMutex");
+	if (!mutex) {
+		overall_error = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+		if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+		return overall_error;
+	}
+	{
+		DWORD wait_result;
+		ULONGLONG wait_deadline = GetTickCount64() + 60ULL * 60 * 1000;
+		do {
+			wait_result = WaitForSingleObject(mutex, mode == SYNC_MODE_PERIODIC ? 5000 : 60000);
+			if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_ABANDONED) break;
+			if (wait_result != WAIT_TIMEOUT ||
+				(mode == SYNC_MODE_PERIODIC && stop_event && WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT)) {
+				overall_error = wait_result == WAIT_TIMEOUT ? ERROR_OPERATION_ABORTED : GetLastError();
+				CloseHandle(mutex);
+				if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+				return overall_error;
+			}
+		} while (GetTickCount64() < wait_deadline);
+		if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
+			CloseHandle(mutex);
+			if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+			return ERROR_TIMEOUT;
+		}
+	}
+	if (mode == SYNC_MODE_PERIODIC && stop_event && WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT) {
+		ReleaseMutex(mutex);
+		CloseHandle(mutex);
+		return ERROR_SUCCESS;
+	}
+
+	sync_any_error = FALSE;
+	sync_first_error = sync_error_count = 0;
+	sync_files_copied = sync_bytes_copied = sync_files_deleted = 0;
+
+	tok_priv.PrivilegeCount = 3;
+	tok_priv.Privileges[0].Attributes = tok_priv.Privileges[1].Attributes =
+		tok_priv.Privileges[2].Attributes = SE_PRIVILEGE_ENABLED;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+		overall_error = GetLastError();
+		goto stop;
+	}
+	if (!LookupPrivilegeValueA(NULL, "SeBackupPrivilege", &tok_priv.Privileges[0].Luid) ||
+		!LookupPrivilegeValueA(NULL, "SeRestorePrivilege", &tok_priv.Privileges[1].Luid) ||
+		!LookupPrivilegeValueA(NULL, "SeSecurityPrivilege", &tok_priv.Privileges[2].Luid)) {
+		overall_error = GetLastError();
+		CloseHandle(token);
+		token = INVALID_HANDLE_VALUE;
+		goto stop;
+	}
+	SetLastError(ERROR_SUCCESS);
+	if (!AdjustTokenPrivileges(token, FALSE, (TOKEN_PRIVILEGES*)&tok_priv, 0, NULL, NULL) ||
+		GetLastError() == ERROR_NOT_ALL_ASSIGNED) {
+		overall_error = GetLastError() ? GetLastError() : ERROR_PRIVILEGE_NOT_HELD;
+		CloseHandle(token);
+		token = INVALID_HANDLE_VALUE;
+		goto stop;
+	}
+	CloseHandle(token);
+	token = INVALID_HANDLE_VALUE;
+
+	h_aimapi = LoadLibraryA("aimapi.dll");
+	ImScsiSetAPIFlags = h_aimapi ? (void*)GetProcAddress(h_aimapi, "ImScsiSetAPIFlags") : NULL;
+	ImScsiCreateDevice = h_aimapi ? (void*)GetProcAddress(h_aimapi, "ImScsiCreateDevice") : NULL;
+	ImScsiRemoveDeviceByMountPoint = h_aimapi ? (void*)GetProcAddress(h_aimapi, "ImScsiRemoveDeviceByMountPoint") : NULL;
+
+	if (!(buf = VirtualAlloc(NULL, DEF_BUFFER_SIZE + 2 * 32768 * sizeof(WCHAR) + 501 * sizeof(WCHAR), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) {
+		overall_error = GetLastError();
+		goto stop;
+	}
+	path_source = buf + DEF_BUFFER_SIZE;
+	path_dest = path_source + 32768;
+
+	{
+		LONG reg_result = RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\AIM-tk", 0,
+			KEY_QUERY_VALUE | KEY_SET_VALUE, &reg_key);
+		if (reg_result != ERROR_SUCCESS) {
+			overall_error = (DWORD)reg_result;
+			goto stop;
+		}
+	}
+	data_size = sizeof wanted_drive;
+	RegQueryValueExW(reg_key, L"WantedDrive", NULL, NULL, (BYTE*)&wanted_drive, &data_size);
+
+	key_name[1] = L'_';
+	for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
+		WCHAR *key_ptr = key_name[0] == wanted_drive ? &key_name[2] : key_name;
+		ULONGLONG now_value_local;
+		BOOL due_periodic;
+
+		lstrcpyW(&key_name[2], L"SyncFlags");
+		data_size = sizeof flags;
+		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&flags, &data_size) != ERROR_SUCCESS) flags = 0;
+		lstrcpyW(&key_name[2], L"SyncInterval");
+		sync_interval = 0;
+		data_size = sizeof sync_interval;
+		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&sync_interval, &data_size);
+		if (sync_interval != 5 && sync_interval != 15 && sync_interval != 30 && sync_interval != 60)
+			sync_interval = 0;
+		lstrcpyW(&key_name[2], L"ImageFile");
+		data_size = sizeof image_file;
+		ZeroMemory(image_file, sizeof image_file);
+		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)image_file, &data_size) != ERROR_SUCCESS || !image_file[0]) continue;
+		image_file[_countof(image_file) - 1] = 0;
+		if (mode == SYNC_MODE_SHUTDOWN && !(flags & 1)) continue;
+		if (mode == SYNC_MODE_PERIODIC && !sync_interval) continue;
+		if (mode == SYNC_MODE_MANUAL && !flags && !sync_interval) continue;
+
+		GetSystemTimeAsFileTime(&now_ft);
+		now_value_local = get_filetime_value(&now_ft);
+		due_periodic = TRUE;
+		if (mode == SYNC_MODE_PERIODIC) {
+			ULONGLONG interval_ticks = (ULONGLONG)sync_interval * 60 * 10000000ULL;
+			last_success = 0;
+			lstrcpyW(&key_name[2], L"SyncLastSuccess");
+			data_size = sizeof last_success;
+			RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&last_success, &data_size);
+			if (last_success && now_value_local >= last_success &&
+				now_value_local - last_success < interval_ticks) due_periodic = FALSE;
+		}
+		if (!due_periodic) continue;
+
+		processed_disks++;
+		mounted_image = FALSE;
+		start_tick = GetTickCount64();
+		sync_files_copied = sync_bytes_copied = sync_files_deleted = 0;
+		sync_error_count = sync_first_error = 0;
+		disk_error = FALSE;
+		lstrcpyW(&key_name[2], L"SyncStatus");
+		stored_status = 0;
+		data_size = sizeof stored_status;
+		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&stored_status, &data_size);
+		if (stored_status == SYNC_STATUS_RUNNING)
+			set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncInterrupted", 1);
+		else
+			set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncInterrupted", 0);
+		set_disk_qword(reg_key, key_name[0], wanted_drive, L"SyncLastAttempt", now_value_local);
+		set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncStatus", SYNC_STATUS_RUNNING);
+		set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncLastError", ERROR_SUCCESS);
+
+		lstrcpyW(&key_name[2], L"VolumeID");
+		data_size = sizeof reg_volume_id;
+		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&reg_volume_id, &data_size) != ERROR_SUCCESS) {
+			set_sync_error(ERROR_INVALID_DATA);
+			goto disk_finished;
+		}
+
+		// Source volume
+		if (key_name[0] <= L'9') {
+			lstrcpyW(&key_name[2], L"RDMountPoint");
+			mount_point[0] = 0;
+			data_size = sizeof mount_point;
+			RegQueryValueExW(reg_key, key_name, NULL, NULL, (BYTE*)mount_point, &data_size);
+			if (!mount_point[0]) {
+				set_sync_error(ERROR_INVALID_NAME);
+				goto disk_finished;
+			}
+			mount_point[_countof(mount_point) - 1] = 0;
+		} else {
+			mount_point[0] = key_name[0];
+			mount_point[1] = L':';
+			mount_point[2] = 0;
+		}
+		if (mount_point[lstrlenW(mount_point) - 1] != L'\\') {
+			if (lstrlenW(mount_point) >= _countof(mount_point) - 1) {
+				set_sync_error(ERROR_FILENAME_EXCED_RANGE);
+				goto disk_finished;
+			}
+			lstrcatW(mount_point, L"\\");
+		}
+		if (!GetVolumeInformationW(mount_point, NULL, 0, &volume_id, NULL, NULL, NULL, 0)) {
+			set_sync_error(GetLastError());
+			goto disk_finished;
+		}
+		if (volume_id != reg_volume_id) {
+			set_sync_error(ERROR_WRONG_DISK);
+			goto disk_finished;
+		}
+
+		// Destination: folder or image file
+		attrib = GetFileAttributesW(image_file);
+		dest_is_dir = attrib != INVALID_FILE_ATTRIBUTES && (attrib & FILE_ATTRIBUTE_DIRECTORY);
+		mounted_image = FALSE;
+		if (dest_is_dir) {
+			if (image_file[lstrlenW(image_file) - 1] != L'\\') {
+				if (lstrlenW(image_file) >= _countof(image_file) - 1) {
+					set_sync_error(ERROR_FILENAME_EXCED_RANGE);
+					goto disk_finished;
+				}
+				lstrcatW(image_file, L"\\");
+			}
+		} else {
+			drive_mask = 0x3ffffff ^ GetLogicalDrives();
+			if (!drive_mask || !ImScsiCreateDevice || !ImScsiRemoveDeviceByMountPoint || !ImScsiSetAPIFlags) {
+				set_sync_error(drive_mask ? ERROR_PROC_NOT_FOUND : ERROR_NO_MORE_ITEMS);
+				goto disk_finished;
+			}
+			temp_letter[0] = _bit_scan_reverse(drive_mask) + L'A';
+			temp_letter[1] = L':';
+			temp_letter[2] = L'\\';
+			temp_letter[3] = 0;
+			ImScsiSetAPIFlags((ULONGLONG)(IMSCSI_API_NO_BROADCAST_NOTIFY | IMSCSI_API_FORCE_DISMOUNT));
+			if (!ImScsiCreateDevice(NULL, INVALID_HANDLE_VALUE, NULL, NULL, NULL, NULL, &create_flags, image_file, FALSE, temp_letter, FALSE)) {
+				set_sync_error(GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+				goto disk_finished;
+			}
+			mounted_image = TRUE;
+		}
+
+		// Excluded folders
+		ZeroMemory(excluded_list, sizeof excluded_list);
+		sync_excluded = path_dest + 32768;
+		*sync_excluded = 0;
+		lstrcpyW(&key_name[2], L"SyncExcluded");
+		data_size = 499 * sizeof(WCHAR);
+		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)sync_excluded, &data_size);
+		sync_excluded[499] = 0;
+		for (i = 0;; i++) {
+			while (*(ULONG*)sync_excluded == '\r' + ('\n' << 16)) sync_excluded += 2;
+			if (!*sync_excluded || i >= _countof(excluded_list) - 1) break;
+			excluded_list[i] = sync_excluded;
+			do sync_excluded++; while (*sync_excluded && *(ULONG*)sync_excluded != '\r' + ('\n' << 16));
+			*sync_excluded = 0;
+			sync_excluded += 2;
+		}
+
+		lstrcpyW(path_source, L"\\\\?\\");
+		lstrcpyW(&path_source[4], mount_point);
+		i = lstrlenW(path_source);
+		base_source = path_source + i;
+
+		lstrcpyW(path_dest, L"\\\\?\\");
+		lstrcpyW(dest_is_dir && image_file[0] == L'\\' && image_file[1] == L'\\' ? path_dest : &path_dest[4], dest_is_dir ? image_file : temp_letter);
+		j = lstrlenW(path_dest);
+		base_dest = path_dest + j;
+
+		if ((flags & 0x0c) == 0x0c) scan_dir_delete(i, j, FALSE);
+		scan_dir_copy(i, j);
+
+		if (mounted_image) {
+			if (!ImScsiRemoveDeviceByMountPoint(NULL, temp_letter))
+				set_sync_error(GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+			mounted_image = FALSE;
+		}
+
+ disk_finished:
+		if (mounted_image && ImScsiRemoveDeviceByMountPoint)
+			if (!ImScsiRemoveDeviceByMountPoint(NULL, temp_letter)) set_sync_error(GetLastError());
+		duration_ms = GetTickCount64() - start_tick;
+		disk_error = sync_first_error != ERROR_SUCCESS;
+		write_disk_sync_status(reg_key, key_name[0], wanted_drive,
+			disk_error ? SYNC_STATUS_FAILED : SYNC_STATUS_SUCCESS,
+			disk_error ? sync_first_error : ERROR_SUCCESS, now_value_local, duration_ms);
+		if (disk_error) {
+			sync_any_error = TRUE;
+			if (!overall_error) overall_error = sync_first_error;
+		} else {
+			// Keep the legacy global date/time value for older status readers.
+		}
+	}
+
+	if (processed_disks && !sync_any_error) {
+		int date_chars = GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, NULL, NULL, (WCHAR*)buf, (DEF_BUFFER_SIZE / sizeof(WCHAR)) / 2);
+		if (date_chars > 0) {
+			((WCHAR*)buf)[date_chars - 1] = L' ';
+			GetTimeFormatW(LOCALE_USER_DEFAULT, 0, NULL, NULL, (WCHAR*)buf + date_chars,
+				(DEF_BUFFER_SIZE / sizeof(WCHAR)) / 2 - date_chars);
+			RegSetValueExW(reg_key, L"LastCompletedSync", 0, REG_SZ, (BYTE*)buf,
+				(DWORD)((lstrlenW((WCHAR*)buf) + 1) * sizeof(WCHAR)));
+		}
+	}
+
+	RegCloseKey(reg_key);
+	if (overall_error == ERROR_SUCCESS && sync_any_error) overall_error = sync_first_error ? sync_first_error : ERROR_GEN_FAILURE;
+	if (overall_error == ERROR_SUCCESS && !processed_disks && mode == SYNC_MODE_MANUAL)
+		overall_error = ERROR_NOT_FOUND;
+
+stop:
+	if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+	buf = NULL;
+	if (h_aimapi) FreeLibrary(h_aimapi);
+	if (mutex) {
+		ReleaseMutex(mutex);
+		CloseHandle(mutex);
+	}
+	if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+	return overall_error;
+}
+
+static void recover_interrupted_syncs(void)
+{
+	HANDLE mutex;
+	HKEY key;
+	DWORD wanted_drive = 'R', data_size, status;
+	WCHAR key_name[64];
+	int wait_result;
+
+	mutex = CreateMutexW(NULL, FALSE, L"Global\\AIMtkSyncMutex");
+	if (!mutex) return;
+	wait_result = WaitForSingleObject(mutex, 0);
+	if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
+		CloseHandle(mutex);
+		return;
+	}
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\AIM-tk", 0,
+		KEY_QUERY_VALUE | KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+		data_size = sizeof wanted_drive;
+		RegQueryValueExW(key, L"WantedDrive", NULL, NULL, (BYTE*)&wanted_drive, &data_size);
+		key_name[1] = L'_';
+		for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
+			WCHAR *key_ptr = key_name[0] == wanted_drive ? &key_name[2] : key_name;
+			lstrcpyW(&key_name[2], L"SyncStatus");
+			status = 0;
+			data_size = sizeof status;
+			if (RegQueryValueExW(key, key_ptr, NULL, NULL, (BYTE*)&status, &data_size) == ERROR_SUCCESS &&
+				status == SYNC_STATUS_RUNNING) {
+				set_disk_dword(key, key_name[0], wanted_drive, L"SyncInterrupted", 1);
+				set_disk_dword(key, key_name[0], wanted_drive, L"SyncStatus", SYNC_STATUS_FAILED);
+				set_disk_dword(key, key_name[0], wanted_drive, L"SyncErrorCount", 1);
+				set_disk_dword(key, key_name[0], wanted_drive, L"SyncLastError", ERROR_PROCESS_ABORTED);
+			}
+		}
+		RegCloseKey(key);
+	}
+	ReleaseMutex(mutex);
+	CloseHandle(mutex);
+}
+
+static DWORD WINAPI periodic_sync_thread(LPVOID lpParam)
+{
+	while (!InterlockedCompareExchange(&shutdown_started, 0, 0) &&
+		WaitForSingleObject(stop_event, PERIODIC_CHECK_MS) == WAIT_TIMEOUT) {
+		if (InterlockedCompareExchange(&shutdown_started, 0, 0) ||
+			WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT) break;
+		recover_interrupted_syncs();
+		save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_PERIODIC);
+	}
+	return 0;
+}
+
+
+static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEventData, LPVOID lpContext)
+{
+	switch (dwControl)
+	{
+		case SERVICE_CONTROL_PRESHUTDOWN:
+		case SERVICE_CONTROL_SHUTDOWN:
+		{
+			HANDLE thread;
+			if (InterlockedCompareExchange(&shutdown_started, 1, 0) != 0) return NO_ERROR;
+			SvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
+			SetServiceStatus(SvcStatusHandle, &SvcStatus);
+			thread = CreateThread(NULL, 0, save_ramdisk,
+				(LPVOID)(ULONG_PTR)SYNC_MODE_SHUTDOWN, 0, NULL);
+			if (thread) CloseHandle(thread);
+			else SetEvent(stop_event);
+			return NO_ERROR;
+		}
+
+		case SERVICE_CONTROL_STOP:
+			SetEvent(stop_event);
+
+		case SERVICE_CONTROL_INTERROGATE:
+			return NO_ERROR;
+
+		default:
+			return ERROR_CALL_NOT_IMPLEMENTED;
+	}
+}
+
+
+static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
+{
+	HANDLE periodic_thread;
+	SvcStatusHandle = RegisterServiceCtrlHandlerEx(L"", HandlerEx, NULL);
+	SetServiceStatus(SvcStatusHandle, &SvcStatus);
+	recover_interrupted_syncs();
+	periodic_thread = CreateThread(NULL, 0, periodic_sync_thread, NULL, 0, NULL);
+	WaitForSingleObject(stop_event, INFINITE);
+	if (periodic_thread) {
+		WaitForSingleObject(periodic_thread, INFINITE);
+		CloseHandle(periodic_thread);
+	}
+	SvcStatus.dwCurrentState = SERVICE_STOPPED;
+	SetServiceStatus(SvcStatusHandle, &SvcStatus);
+}
+
+
+int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow)
+{
+	SERVICE_TABLE_ENTRY DispatchTable[] = {{L"", SvcMain}, {NULL, NULL}};
+	WCHAR *command_line;
+
+	DWORD exit_code = ERROR_SUCCESS;
+	command_line = GetCommandLine();
+	command_line += lstrlenW(command_line);
+	if (command_line - GetCommandLine() >= 4 && !lstrcmpiW(command_line - 4, L"SYNC"))
+		exit_code = save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_MANUAL);
+	else {
+		stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+		if (stop_event) StartServiceCtrlDispatcher(DispatchTable);
+		else exit_code = GetLastError();
+	}
+
+	ExitProcess(exit_code);
+}

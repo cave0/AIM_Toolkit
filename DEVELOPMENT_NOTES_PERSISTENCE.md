@@ -1,0 +1,87 @@
+# AIM Toolkit – Persistence and Synchronization Improvements
+
+## Target and status
+
+- Target OS: Windows 10 x64.
+- Source baseline: the AIM Toolkit source archive supplied for this work, with the previously prepared monitoring/telemetry increment retained.
+- Build toolchain specified by the source README: MinGW-w64 16.0.1 x64.
+- Build command: run `comp_all.bat` from the source root after installing the required toolchain and placing it where the batch files expect it.
+- Packaging command: `make_release.bat`, after adding the separately distributed Arsenal driver files, `aim_cli.exe`, `aim_ll.exe`, `aimapi.dll`, and x64 7-Zip as described by the original README.
+
+**Verification status:** source-level consistency checks and archive/patch checks passed in this environment. A Windows build and runtime tests were not performed because the Windows-targeting MinGW-w64 compiler, Windows SDK headers/libraries, Arsenal driver package, and Windows runtime are unavailable here. Do not treat this package as a tested installer.
+
+## Files changed in this increment
+
+### `AIMtk-svc/AIMtk-svc.c`
+
+- Added synchronization modes for shutdown, manual, and periodic work.
+- Added a named mutex (`Global\\AIMtkSyncMutex`) to serialize manual, periodic, and shutdown synchronization.
+- Added periodic synchronization at configurable intervals of 5, 15, 30, or 60 minutes. The service checks once per minute; a failed periodic run can therefore be retried on a subsequent minute tick rather than waiting for the full interval again.
+- Kept shutdown synchronization as a separate policy. Only profiles with the shutdown flag are processed at shutdown.
+- Added per-disk registry status values. For the selected drive, values are unprefixed; numbered mount-point profiles use a `<digit>_` prefix:
+  - `SyncStatus` (DWORD: 1 running, 2 success, 3 failed)
+  - `SyncInterrupted` (DWORD)
+  - `SyncLastAttempt` (QWORD FILETIME UTC ticks)
+  - `SyncLastSuccess` (QWORD FILETIME UTC ticks)
+  - `SyncLastDurationMs` (QWORD)
+  - `SyncFilesCopied`, `SyncBytesCopied`, `SyncFilesDeleted` (QWORD)
+  - `SyncErrorCount`, `SyncLastError` (DWORD)
+- Added interrupted-run detection on service startup and during periodic checks. The service uses the same mutex before marking a stale `RUNNING` record failed, preventing it from misclassifying a currently active manual or periodic operation.
+- Propagated synchronization failures to the manual command's process exit code and to per-disk status.
+- Fixed the `BackupWrite` context cleanup to abort/finalize `write_context`, rather than the read context.
+- Made file-copy operations return success/failure and record traversal, copy, delete, and image-unmount errors.
+- Writes regular files to unique temporary sibling files, flushes them, then replaces the destination using `MoveFileExW` with replace/write-through flags. The previous destination remains in place until the replacement is ready.
+- Checks the source file's size and last-write/change timestamps before commit. For Archive-attribute mode, it clears the source Archive bit only after a successful copy and a second stability check.
+- Counts bytes from the BackupWrite stream, including streams/metadata handled by BackupRead/BackupWrite; this is not necessarily the same as the main data-stream length.
+- Uses best-effort cleanup for a temporary file if an operation fails. An abrupt process termination or power loss can leave a `.~aimtk-sync-...tmp` sibling behind; no broad automatic orphan purge is performed.
+- Fixes deletion-scan error handling so access-denied and other source-query errors do not get treated as proof that a destination entry is stale.
+
+### `RamDiskUI/RamDiskUI.c`
+
+- Added `SyncInterval` to the set of profile-persisted synchronization settings.
+- Added the periodic interval selector and synchronization status display to the Data tab.
+- Displays status, last error, interruption warning, last successful run, files copied, and bytes copied. Status is refreshed while the Data tab is active.
+- Resolves status values for the selected drive or numbered mount-point profile.
+- Checks errors while copying profile registry values and warns if profile settings could not be completely saved.
+- Includes manual-only synchronization profiles when copying synchronization settings.
+- Starts/configures the helper service when shutdown synchronization or periodic synchronization is enabled. Manual-only synchronization can run directly and does not require the service to remain installed.
+- Sets the helper service preshutdown timeout to one hour for both newly created and existing service installations.
+- Reports a nonzero manual synchronization process exit code to the user.
+
+### `RamDiskUI/resource.h` and `RamDiskUI/resource.rc`
+
+- Added the periodic interval combo-box resource ID and synchronization status control.
+- Expanded the Data tab to include interval selection and status text.
+- Retained the Monitoring tab and telemetry controls from the previous increment.
+
+## Synchronization semantics and limitations
+
+1. The updates provide **per-file atomic replacement**, not a whole-directory or whole-image transaction. If a run fails halfway through, previously completed file replacements remain committed.
+2. The existing deletion/pruning scan is still performed before the copy scan when the existing “delete removed data” and Archive-related flags are both enabled. Therefore, a later copy failure does not roll back earlier deletions. Back up important data before enabling deletion synchronization.
+3. Archive-attribute incremental synchronization is file-level. It is not block-level, sector-level, or a transactional differencing-image format.
+4. Periodic synchronization is a scheduled full traversal that uses the existing Archive-attribute option when enabled. It does not implement journal-based change tracking.
+5. Synchronization before sleep or hibernation is not added in this increment.
+6. The service can identify an operation that was left in `RUNNING` state, but it cannot infer whether the last individual destination file was fully durable if power was lost during storage-device/controller caching. `FlushFileBuffers` and write-through replacement reduce, but do not eliminate, hardware-level risks.
+7. An orphan temporary sibling can remain after an abrupt termination. The code deliberately avoids deleting arbitrary files that merely resemble temporary files.
+8. `SyncFilesDeleted` counts deleted files and directory entries, not files alone.
+9. Existing Fast Startup limitations still apply; the original warning should be retained.
+10. The status registry writes are best-effort. The service's actual process exit code and per-file error handling are improved, but registry write failure is not a separate persistent failure channel.
+11. The existing per-volume identity check remains in place before synchronization starts.
+
+## Suggested Windows 10 x64 validation
+
+1. Build the complete source using the MinGW-w64 16.0.1 x64 distribution named in `readme.txt`.
+2. Test folder-backed synchronization with shutdown save disabled and manual save only.
+3. Test 5-, 15-, 30-, and 60-minute periodic settings; verify the service starts only when an automatic policy is configured.
+4. Test shutdown save independently of periodic save.
+5. Use Archive-only mode: synchronize a new/modified file, confirm the source Archive bit is cleared only on success, then modify the file again and confirm it is selected on the next pass.
+6. Test source file changing during a copy; expect an error and an Archive bit left set for retry.
+7. Test a locked destination, access denied, full destination volume, missing image, wrong source volume, and an image-unmount failure.
+8. Test interruption by terminating a test synchronization process; on the next service start, confirm a stale `RUNNING` record is marked failed/interrupted.
+9. Test the delete-removed-data option only with disposable source/destination trees. Confirm that the documented deletion-before-copy limitation is understood.
+10. Verify all registry status values and compare copied files, alternate streams, timestamps, ACLs, and file attributes against the expected source state.
+11. Repeat with mount-point profiles as well as drive-letter profiles.
+
+## Files retained from the monitoring increment
+
+The source archive also retains the previously added monitoring work, including the versioned telemetry header, `RamDyn` counter publishing, and the Monitoring property-sheet page. That increment has its own `DEVELOPMENT_NOTES_MONITORING.md` file.

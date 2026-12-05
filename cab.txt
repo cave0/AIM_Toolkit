@@ -1,0 +1,79 @@
+.Set CabinetName1=files.cab
+.Set CompressionType=LZX
+.Set CompressionMemory=21
+.Set MaxDiskSize=0
+.Set InfFileName=NUL
+.Set RptFileName=NUL
+
+files\aim_cli.exe
+files\aim_ll.exe
+files\aimapi.dll
+
+files\AIMtk-Dlg.exe
+files\AIMtk-svc.exe
+files\config.exe
+files\MountImg.exe
+files\RamDiskUI.exe
+files\RamDyn.exe
+
+.Set DestinationDir=lang
+install\lang\brazilian-portuguese.txt
+install\lang\english.txt
+install\lang\finnish.txt
+install\lang\french.txt
+install\lang\german.txt
+install\lang\hungarian.txt
+install\lang\italian.txt
+install\lang\japanese.txt
+install\lang\korean.txt
+install\lang\polish.txt
+install\lang\russian.txt
+install\lang\schinese.txt
+install\lang\spanish.txt
+install\lang\swedish.txt
+install\lang\tchinese.txt
+install\lang\turkish.txt
+
+.Set DestinationDir=driver\Win7
+files\driver\Win7\phdskmnt.cat
+files\driver\Win7\phdskmnt.inf
+.Set DestinationDir=driver\Win7\x64
+files\driver\Win7\x64\aimwrfltr.sys
+files\driver\Win7\x64\awealloc.sys
+files\driver\Win7\x64\deviodrv.sys
+files\driver\Win7\x64\deviosvc.exe
+files\driver\Win7\x64\phdskmnt.sys
+files\driver\Win7\x64\VhdAccess.sys
+
+.Set DestinationDir=driver\Win8
+files\driver\Win8\phdskmnt.cat
+files\driver\Win8\phdskmnt.inf
+.Set DestinationDir=driver\Win8\x64
+files\driver\Win8\x64\aimwrfltr.sys
+files\driver\Win8\x64\awealloc.sys
+files\driver\Win8\x64\deviodrv.sys
+files\driver\Win8\x64\deviosvc.exe
+files\driver\Win8\x64\phdskmnt.sys
+files\driver\Win8\x64\VhdAccess.sys
+
+.Set DestinationDir=driver\Win8.1
+files\driver\Win8.1\phdskmnt.cat
+files\driver\Win8.1\phdskmnt.inf
+.Set DestinationDir=driver\Win8.1\x64
+files\driver\Win8.1\x64\aimwrfltr.sys
+files\driver\Win8.1\x64\awealloc.sys
+files\driver\Win8.1\x64\deviodrv.sys
+files\driver\Win8.1\x64\deviosvc.exe
+files\driver\Win8.1\x64\phdskmnt.sys
+files\driver\Win8.1\x64\VhdAccess.sys
+
+.Set DestinationDir=driver\Win10
+files\driver\Win10\phdskmnt.cat
+files\driver\Win10\phdskmnt.inf
+.Set DestinationDir=driver\Win10\x64
+files\driver\Win10\x64\aimwrfltr.sys
+files\driver\Win10\x64\awealloc.sys
+files\driver\Win10\x64\deviodrv.sys
+files\driver\Win10\x64\deviosvc.exe
+files\driver\Win10\x64\phdskmnt.sys
+files\driver\Win10\x64\VhdAccess.sys

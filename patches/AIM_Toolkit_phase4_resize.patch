@@ -1,0 +1,995 @@
+--- a/RamDyn/RamDyn.c
++++ b/RamDyn/RamDyn.c
+@@ -24,6 +24,9 @@
+ static BOOL (WINAPI *ImScsiRescanScsiAdapter)();
+ static HANDLE (WINAPI *ImScsiOpenScsiAdapter)(LPBYTE);
+ static BOOL (WINAPI *ImScsiRemoveDeviceByNumber)(HWND, HANDLE, DEVICE_NUMBER);
++typedef HANDLE (WINAPI *PFN_IMSCSI_OPEN_DISK_EX)(DEVICE_NUMBER, LPBYTE, PSTORAGE_DEVICE_NUMBER);
++typedef HANDLE (WINAPI *PFN_IMSCSI_OPEN_ADAPTER_BY_PORT)(BYTE);
++typedef BOOL (WINAPI *PFN_IMSCSI_EXTEND_DEVICE)(HWND, HANDLE, DEVICE_NUMBER, const PLARGE_INTEGER);
+ 
+ typedef struct {int newmode;} _startupinfo;
+ __declspec(dllimport) int __cdecl __wgetmainargs(int *_Argc, wchar_t ***_Argv, wchar_t ***_Env, int _DoWildCard, _startupinfo *_StartInfo);
+@@ -44,6 +47,12 @@
+ } SET_DISK_ATTRIBUTES;
+ #define IOCTL_DISK_SET_DISK_ATTRIBUTES CTL_CODE(IOCTL_DISK_BASE, 0x003d, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+ #define IOCTL_DISK_ARE_VOLUMES_READY CTL_CODE(IOCTL_DISK_BASE, 0x0087, METHOD_BUFFERED, FILE_READ_ACCESS)
++#ifndef IOCTL_DISK_UPDATE_DRIVE_SIZE
++#define IOCTL_DISK_UPDATE_DRIVE_SIZE CTL_CODE(IOCTL_DISK_BASE, 0x0032, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
++#endif
++#ifndef IOCTL_DISK_GROW_PARTITION
++#define IOCTL_DISK_GROW_PARTITION CTL_CODE(IOCTL_DISK_BASE, 0x0034, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
++#endif
+ 
+ #define DEF_BUFFER_SIZE (1 << 20)
+ #define MINIMAL_MEM (100 << 20)
+@@ -52,7 +61,7 @@
+ enum {LOW_MEM, ALLOC_ERR, AWE_ERR1, AWE_ERR2};
+ 
+ static IMDPROXY_INFO_RESP proxy_info = {};
+-static __int64 vol_size;
++static volatile LONG64 vol_size;
+ static ULONGLONG max_activity;
+ static LARGE_INTEGER clean_timer = {};
+ static unsigned int clean_ratio;
+@@ -67,7 +76,7 @@
+ static AIMTK_RAMDISK_TELEMETRY *telemetry_view;
+ static DWORD telemetry_allocation_method, telemetry_reclamation_method;
+ static DWORD numa_preferred_node = AIMTK_NUMA_NODE_DEFAULT;
+-static ULONGLONG telemetry_disk_size;
++static volatile LONG64 telemetry_disk_size;
+ static DWORD telemetry_memory_block_size;
+ static WCHAR *image_file_name, *format_param, *label, *drive_arg;
+ static DWORD sector_size, rem;
+@@ -87,11 +96,25 @@
+ static ULONG_PTR n_pages, *pfn = NULL;
+ static int mem_block_size, mem_block_size_mask, mem_block_size_shift;
+ static DWORD n_device;
++static SIZE_T n_total_blocks;
++static CRITICAL_SECTION metadata_lock;
++static BOOL metadata_lock_ready;
++/* Serializes volume-bitmap cleanup against capacity/partition/NTFS growth. */
++static CRITICAL_SECTION cleanup_lock;
++static BOOL cleanup_lock_ready;
++static BOOL dynamic_ramdisk;
++static volatile LONG resize_available;
++static volatile LONG resize_ntfs_volume;
++static DWORD physical_disk_number = 0xFFFFFFFFUL;
++static WCHAR volume_guid_path[MAX_PATH];
++static HANDLE resize_event, resize_ready_event;
+ static _Bool (*data_search)(void *ptr, int size);
+ 
+ static void disp_message(WCHAR *disp_text, WCHAR *arg, BOOL style);
+ static void disp_err_mem(unsigned char type);
+ static DWORD __stdcall Mount(LPVOID lpParam);
++static DWORD __stdcall resize_worker(LPVOID lpParam);
++static DWORD resize_dynamic_disk(ULONGLONG extend_bytes);
+ 
+ static void telemetry_add_io(BOOL is_write, DWORD size)
+ {
+@@ -227,11 +250,391 @@
+ 	return FALSE;
+ }
+ 
++static void free_nt_region(void *base)
++{
++    SIZE_T region_size = 0;
++    if (base) NtFreeVirtualMemory(NtCurrentProcess(), &base, &region_size, MEM_RELEASE);
++}
++
++static BOOL resize_prepare_metadata(SIZE_T new_total_blocks,
++    void ***new_ptr_table, ULONG_PTR **new_pfn, _Bool **new_allocated_block)
++{
++    SIZE_T old_ptr_bytes, new_ptr_bytes, old_pfn_bytes, new_pfn_bytes;
++    SIZE_T old_alloc_bytes, new_alloc_bytes, alloc_size;
++    PVOID base;
++
++    *new_ptr_table = NULL;
++    *new_pfn = NULL;
++    *new_allocated_block = NULL;
++    if (new_total_blocks <= n_total_blocks) {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++
++    if (physical == 1) {
++        if (!pfn || !allocated_block || n_pages == 0 ||
++            n_total_blocks > ((SIZE_T)-1) / n_pages / sizeof(*pfn) ||
++            new_total_blocks > ((SIZE_T)-1) / n_pages / sizeof(*pfn) ||
++            new_total_blocks > ((SIZE_T)-1) / sizeof(*new_allocated_block)) {
++            SetLastError(ERROR_INVALID_DATA);
++            return FALSE;
++        }
++        old_pfn_bytes = n_total_blocks * n_pages * sizeof(*pfn);
++        new_pfn_bytes = new_total_blocks * n_pages * sizeof(*pfn);
++        old_alloc_bytes = n_total_blocks * sizeof(*allocated_block);
++        new_alloc_bytes = new_total_blocks * sizeof(*allocated_block);
++
++        base = NULL;
++        alloc_size = new_pfn_bytes;
++        if (NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &alloc_size,
++                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) != STATUS_SUCCESS) {
++            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++            return FALSE;
++        }
++        *new_pfn = (ULONG_PTR*)base;
++        CopyMemory(*new_pfn, pfn, old_pfn_bytes);
++        ZeroMemory((BYTE*)*new_pfn + old_pfn_bytes, new_pfn_bytes - old_pfn_bytes);
++
++        base = NULL;
++        alloc_size = new_alloc_bytes;
++        if (NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &alloc_size,
++                MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) != STATUS_SUCCESS) {
++            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++            free_nt_region(*new_pfn);
++            *new_pfn = NULL;
++            return FALSE;
++        }
++        *new_allocated_block = (_Bool*)base;
++        CopyMemory(*new_allocated_block, allocated_block, old_alloc_bytes);
++        ZeroMemory((BYTE*)*new_allocated_block + old_alloc_bytes,
++            new_alloc_bytes - old_alloc_bytes);
++        return TRUE;
++    }
++
++    if (!ptr_table || new_total_blocks > ((SIZE_T)-1) / sizeof(*ptr_table)) {
++        SetLastError(ERROR_INVALID_DATA);
++        return FALSE;
++    }
++    old_ptr_bytes = n_total_blocks * sizeof(*ptr_table);
++    new_ptr_bytes = new_total_blocks * sizeof(*ptr_table);
++    base = NULL;
++    alloc_size = new_ptr_bytes;
++    if (NtAllocateVirtualMemory(NtCurrentProcess(), &base, 0, &alloc_size,
++            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) != STATUS_SUCCESS) {
++        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++        return FALSE;
++    }
++    *new_ptr_table = (void**)base;
++    CopyMemory(*new_ptr_table, ptr_table, old_ptr_bytes);
++    ZeroMemory((BYTE*)*new_ptr_table + old_ptr_bytes, new_ptr_bytes - old_ptr_bytes);
++    return TRUE;
++}
++
++static DWORD resize_dynamic_disk(ULONGLONG extend_bytes)
++{
++    HMODULE aimapi = NULL;
++    PFN_IMSCSI_OPEN_DISK_EX open_disk_ex;
++    PFN_IMSCSI_OPEN_ADAPTER_BY_PORT open_adapter;
++    PFN_IMSCSI_EXTEND_DEVICE extend_device;
++    HANDLE disk = INVALID_HANDLE_VALUE, adapter = INVALID_HANDLE_VALUE, volume = INVALID_HANDLE_VALUE;
++    STORAGE_DEVICE_NUMBER storage_number;
++    BYTE port = IMSCSI_ANY_PORT_NUMBER;
++    LARGE_INTEGER extend_size;
++    DRIVE_LAYOUT_INFORMATION_EX layout;
++    DISK_GROW_PARTITION grow_partition;
++    DISK_GEOMETRY geometry;
++    VOLUME_DISK_EXTENTS extents;
++    WCHAR fs_name[32];
++    DWORD sectors_per_cluster, bytes_per_sector, free_clusters, total_clusters;
++    DWORD bytes_returned = 0, error = ERROR_SUCCESS;
++    ULONGLONG old_disk_size, new_disk_size, old_volume_size, new_volume_size, max_mbr_sector_count;
++    ULONGLONG old_blocks, new_blocks;
++    SIZE_T old_total_blocks, new_total_blocks;
++    void **new_ptr_table = NULL;
++    ULONG_PTR *new_pfn = NULL;
++    _Bool *new_allocated_block = NULL;
++    BOOL result = FALSE;
++    BOOL cleanup_gate_held = FALSE;
++    LONGLONG target_sectors;
++
++    if (!dynamic_ramdisk || h_image != INVALID_HANDLE_VALUE || !drive_arg ||
++        !volume_guid_path[0] || !metadata_lock_ready || !cleanup_lock_ready) {
++        return ERROR_NOT_SUPPORTED;
++    }
++    if (InterlockedCompareExchange(&telemetry_state, 0, 0) != AIMTK_TELEMETRY_STATE_RUNNING)
++        return ERROR_NOT_READY;
++    old_volume_size = (ULONGLONG)InterlockedCompareExchange64(&vol_size, 0, 0);
++    if (!extend_bytes || extend_bytes > 0x7FFFFFFFFFFFFFFFULL ||
++        sector_size == 0 || extend_bytes % sector_size != 0 || !old_volume_size ||
++        proxy_info.file_size > 0x7FFFFFFFFFFFFFFFULL - extend_bytes ||
++        old_volume_size > 0x7FFFFFFFFFFFFFFFULL - extend_bytes)
++        return ERROR_INVALID_PARAMETER;
++
++    /* The first implementation supports only the one-partition MBR layout
++       created by Mount(), and only a mounted NTFS volume. */
++    {
++        WCHAR volume_root[MAX_PATH];
++        SIZE_T root_length;
++        lstrcpynW(volume_root, drive_arg, _countof(volume_root));
++        root_length = wcslen(volume_root);
++        if (root_length && volume_root[root_length - 1] != L'\\') {
++            if (root_length + 1 >= _countof(volume_root)) return ERROR_FILENAME_EXCED_RANGE;
++            volume_root[root_length++] = L'\\';
++            volume_root[root_length] = 0;
++        }
++        if (!GetVolumeInformationW(volume_root, NULL, 0, NULL, NULL, NULL,
++                fs_name, _countof(fs_name)))
++            return GetLastError();
++        if (_wcsicmp(fs_name, L"NTFS") != 0) return ERROR_NOT_SUPPORTED;
++        if (!GetDiskFreeSpaceW(volume_root, &sectors_per_cluster, &bytes_per_sector,
++                &free_clusters, &total_clusters))
++            return GetLastError();
++        if (!sectors_per_cluster || !bytes_per_sector) return ERROR_INVALID_DATA;
++    }
++    if (bytes_per_sector != sector_size ||
++        extend_bytes % ((ULONGLONG)sectors_per_cluster * bytes_per_sector) != 0 ||
++        old_volume_size % ((ULONGLONG)sectors_per_cluster * bytes_per_sector) != 0)
++        return ERROR_INVALID_PARAMETER;
++
++    old_disk_size = proxy_info.file_size;
++    if (old_disk_size < old_volume_size ||
++        old_disk_size - old_volume_size != MBR_SPACE)
++        return ERROR_INVALID_DATA;
++    new_disk_size = old_disk_size + extend_bytes;
++    new_volume_size = old_volume_size + extend_bytes;
++    if (new_disk_size < old_disk_size || new_volume_size < old_volume_size ||
++        new_volume_size % bytes_per_sector != 0 ||
++        (ULONGLONG)MBR_SPACE % bytes_per_sector != 0)
++        return ERROR_ARITHMETIC_OVERFLOW;
++
++    max_mbr_sector_count = ((ULONGLONG)0xFFFFFFFFULL) + 1;
++    if (new_volume_size / bytes_per_sector > 0xFFFFFFFFULL ||
++        (ULONGLONG)MBR_SPACE / bytes_per_sector +
++        new_volume_size / bytes_per_sector > max_mbr_sector_count)
++        return ERROR_DISK_FULL;
++
++    ZeroMemory(&extents, sizeof extents);
++    volume = CreateFileW(volume_guid_path, GENERIC_READ | GENERIC_WRITE,
++        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
++    if (volume == INVALID_HANDLE_VALUE) return GetLastError();
++    if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0,
++            &extents, sizeof extents, &bytes_returned, NULL)) {
++        error = GetLastError();
++        goto cleanup;
++    }
++    if (extents.NumberOfDiskExtents != 1) {
++        error = ERROR_NOT_SUPPORTED;
++        goto cleanup;
++    }
++
++    aimapi = LoadLibraryA("aimapi.dll");
++    if (!aimapi) { error = GetLastError(); goto cleanup; }
++    open_disk_ex = (PFN_IMSCSI_OPEN_DISK_EX)GetProcAddress(aimapi, "ImScsiOpenDiskByDeviceNumberEx");
++    open_adapter = (PFN_IMSCSI_OPEN_ADAPTER_BY_PORT)GetProcAddress(aimapi, "ImScsiOpenScsiAdapterByScsiPortNumber");
++    extend_device = (PFN_IMSCSI_EXTEND_DEVICE)GetProcAddress(aimapi, "ImScsiExtendDevice");
++    if (!open_disk_ex || !open_adapter || !extend_device) {
++        error = ERROR_PROC_NOT_FOUND;
++        goto cleanup;
++    }
++
++    ZeroMemory(&storage_number, sizeof storage_number);
++    disk = open_disk_ex((DEVICE_NUMBER)n_device, &port, &storage_number);
++    if (disk == INVALID_HANDLE_VALUE) {
++        error = GetLastError() ? GetLastError() : ERROR_DEV_NOT_EXIST;
++        goto cleanup;
++    }
++    if (port == IMSCSI_ANY_PORT_NUMBER) {
++        error = ERROR_DEV_NOT_EXIST;
++        goto cleanup;
++    }
++    if (storage_number.DeviceType != FILE_DEVICE_DISK) {
++        error = ERROR_INVALID_DATA;
++        goto cleanup;
++    }
++    physical_disk_number = storage_number.DeviceNumber;
++    if (extents.Extents[0].DiskNumber != physical_disk_number ||
++        extents.Extents[0].StartingOffset.QuadPart != MBR_SPACE ||
++        extents.Extents[0].ExtentLength.QuadPart != (LONGLONG)old_volume_size) {
++        error = ERROR_INVALID_DATA;
++        goto cleanup;
++    }
++
++    ZeroMemory(&layout, sizeof layout);
++    if (!DeviceIoControl(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, NULL, 0,
++            &layout, sizeof layout, &bytes_returned, NULL)) {
++        error = GetLastError();
++        goto cleanup;
++    }
++    if (layout.PartitionStyle != PARTITION_STYLE_MBR || layout.PartitionCount != 1 ||
++        layout.PartitionEntry[0].PartitionNumber != 1 ||
++        layout.PartitionEntry[0].StartingOffset.QuadPart != MBR_SPACE ||
++        layout.PartitionEntry[0].PartitionLength.QuadPart != (LONGLONG)old_volume_size ||
++        layout.PartitionEntry[0].Mbr.PartitionType != PARTITION_IFS) {
++        error = ERROR_NOT_SUPPORTED;
++        goto cleanup;
++    }
++
++    /* The cleaner caches bitmap sizing and volume geometry across a complete
++       cleanup cycle. Stop it before changing partition/volume geometry. This
++       lock is distinct from metadata_lock: proxy I/O does not take cleanup_lock,
++       so FSCTL_EXTEND_VOLUME can issue I/O normally. */
++    EnterCriticalSection(&cleanup_lock);
++    cleanup_gate_held = TRUE;
++
++    /* Calculate the backing-table capacity required by the larger LUN. */
++    old_total_blocks = n_total_blocks;
++    old_blocks = (old_disk_size + mem_block_size - 1) / mem_block_size;
++    new_blocks = (new_disk_size + mem_block_size - 1) / mem_block_size;
++    if (old_total_blocks < old_blocks || new_blocks < old_blocks ||
++        new_blocks > (ULONGLONG)((SIZE_T)-1)) {
++        error = ERROR_ARITHMETIC_OVERFLOW;
++        goto cleanup;
++    }
++    new_total_blocks = (SIZE_T)new_blocks;
++    if (new_total_blocks < old_total_blocks) new_total_blocks = old_total_blocks;
++
++    /* Make the new backing metadata visible before the driver can report the
++       larger capacity. If the driver operation fails, retaining an oversized
++       zero-filled table is harmless and permits a later retry. */
++    EnterCriticalSection(&metadata_lock);
++    if (proxy_info.file_size != old_disk_size || n_total_blocks != old_total_blocks) {
++        LeaveCriticalSection(&metadata_lock);
++        error = ERROR_RETRY;
++        goto cleanup;
++    }
++    if (new_total_blocks > n_total_blocks) {
++        if (!resize_prepare_metadata(new_total_blocks, &new_ptr_table,
++                &new_pfn, &new_allocated_block)) {
++            error = GetLastError() ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
++            LeaveCriticalSection(&metadata_lock);
++            goto cleanup;
++        }
++        if (physical == 1) {
++            ULONG_PTR *old_pfn = pfn;
++            _Bool *old_allocated = allocated_block;
++            pfn = new_pfn;
++            allocated_block = new_allocated_block;
++            new_pfn = NULL;
++            new_allocated_block = NULL;
++            n_total_blocks = new_total_blocks;
++            free_nt_region(old_pfn);
++            free_nt_region(old_allocated);
++        } else {
++            void **old_table = ptr_table;
++            ptr_table = new_ptr_table;
++            new_ptr_table = NULL;
++            n_total_blocks = new_total_blocks;
++            free_nt_region(old_table);
++        }
++    }
++    MemoryBarrier();
++    LeaveCriticalSection(&metadata_lock);
++
++    adapter = open_adapter(port);
++    if (adapter == INVALID_HANDLE_VALUE) {
++        error = GetLastError() ? GetLastError() : ERROR_DEV_NOT_EXIST;
++        goto cleanup;
++    }
++    extend_size.QuadPart = (LONGLONG)extend_bytes;
++    if (!extend_device(NULL, adapter, (DEVICE_NUMBER)n_device, &extend_size)) {
++        error = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
++        goto cleanup;
++    }
++
++    /* The driver can now issue I/O in the new LBA range; its metadata table
++       has already been expanded. Publish the logical capacity after success. */
++    EnterCriticalSection(&metadata_lock);
++    proxy_info.file_size = new_disk_size;
++    InterlockedExchange64(&telemetry_disk_size, (LONG64)new_disk_size);
++    MemoryBarrier();
++    LeaveCriticalSection(&metadata_lock);
++
++    /* Driver extension is irreversible. Later errors are partial success and
++       must leave the larger LUN and its prepared backing metadata intact. */
++    ZeroMemory(&geometry, sizeof geometry);
++    if (!DeviceIoControl(disk, IOCTL_DISK_UPDATE_DRIVE_SIZE, NULL, 0,
++            &geometry, sizeof geometry, &bytes_returned, NULL)) {
++        error = GetLastError();
++        goto partial;
++    }
++    if (!DeviceIoControl(disk, IOCTL_DISK_UPDATE_PROPERTIES, NULL, 0,
++            NULL, 0, &bytes_returned, NULL)) {
++        error = GetLastError();
++        goto partial;
++    }
++
++    ZeroMemory(&grow_partition, sizeof grow_partition);
++    grow_partition.PartitionNumber = 1;
++    grow_partition.BytesToGrow.QuadPart = (LONGLONG)extend_bytes;
++    if (!DeviceIoControl(disk, IOCTL_DISK_GROW_PARTITION, &grow_partition,
++            sizeof grow_partition, NULL, 0, &bytes_returned, NULL)) {
++        error = GetLastError();
++        goto partial;
++    }
++    InterlockedExchange64(&vol_size, (LONG64)new_volume_size);
++
++    target_sectors = (LONGLONG)(new_volume_size / bytes_per_sector);
++    if (!DeviceIoControl(volume, FSCTL_EXTEND_VOLUME, &target_sectors,
++            sizeof target_sectors, NULL, 0, &bytes_returned, NULL)) {
++        error = GetLastError();
++        goto partial;
++    }
++
++    result = TRUE;
++    error = ERROR_SUCCESS;
++    goto cleanup;
++
++partial:
++    result = FALSE;
++    if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
++
++cleanup:
++    free_nt_region(new_ptr_table);
++    free_nt_region(new_pfn);
++    free_nt_region(new_allocated_block);
++    if (adapter != INVALID_HANDLE_VALUE) CloseHandle(adapter);
++    if (disk != INVALID_HANDLE_VALUE) CloseHandle(disk);
++    if (volume != INVALID_HANDLE_VALUE) CloseHandle(volume);
++    if (aimapi) FreeLibrary(aimapi);
++    if (cleanup_gate_held) LeaveCriticalSection(&cleanup_lock);
++    SetLastError(error);
++    return result ? ERROR_SUCCESS : error;
++}
++
++static DWORD __stdcall resize_worker(LPVOID lpParam)
++{
++    DWORD status, error;
++    ULONGLONG request_bytes, capacity_before;
++
++    if (!resize_event || !resize_ready_event) return 0;
++    if (WaitForSingleObject(resize_ready_event, INFINITE) != WAIT_OBJECT_0) return 0;
++    for (;;) {
++        if (WaitForSingleObject(resize_event, INFINITE) != WAIT_OBJECT_0) return 0;
++        if (!telemetry_view) continue;
++        status = InterlockedCompareExchange(&telemetry_view->resize_status,
++            AIMTK_RESIZE_STATUS_IN_PROGRESS, AIMTK_RESIZE_STATUS_PENDING);
++        if (status != AIMTK_RESIZE_STATUS_PENDING) continue;
++        request_bytes = (ULONGLONG)InterlockedCompareExchange64(
++            &telemetry_view->resize_request_bytes, 0, 0);
++        capacity_before = proxy_info.file_size;
++        error = resize_dynamic_disk(request_bytes);
++        telemetry_view->resize_error = error;
++        MemoryBarrier();
++        if (error == ERROR_SUCCESS)
++            InterlockedExchange(&telemetry_view->resize_status, AIMTK_RESIZE_STATUS_SUCCEEDED);
++        else if (proxy_info.file_size > capacity_before)
++            InterlockedExchange(&telemetry_view->resize_status, AIMTK_RESIZE_STATUS_PARTIAL);
++        else
++            InterlockedExchange(&telemetry_view->resize_status, AIMTK_RESIZE_STATUS_FAILED);
++    }
++    return 0;
++}
++
+ static BOOL telemetry_init(void)
+ {
+     PSECURITY_DESCRIPTOR descriptor = NULL;
+     SECURITY_ATTRIBUTES attributes = {sizeof attributes, NULL, FALSE};
+-    WCHAR mapping_name[64];
++    WCHAR mapping_name[64], resize_name[80];
+     DWORD create_error, owner_pid;
+     HANDLE owner_process;
+     BOOL result = FALSE;
+@@ -253,6 +656,9 @@
+         telemetry_mapping, FILE_MAP_ALL_ACCESS, 0, 0,
+         sizeof(AIMTK_RAMDISK_TELEMETRY));
+     if (!telemetry_view) goto cleanup;
++    AimtkTelemetryResizeEventName(drive_arg, resize_name, _countof(resize_name));
++    resize_event = CreateEventW(&attributes, FALSE, FALSE, resize_name);
++    if (!resize_event) goto cleanup;
+ 
+     /* Never replace telemetry while another RamDyn process still owns it. */
+     if (create_error == ERROR_ALREADY_EXISTS) {
+@@ -294,6 +700,10 @@
+         CloseHandle(telemetry_mapping);
+         telemetry_mapping = NULL;
+     }
++    if (!result && resize_event) {
++        CloseHandle(resize_event);
++        resize_event = NULL;
++    }
+     if (descriptor) LocalFree(descriptor);
+     return result;
+ }
+@@ -321,7 +731,10 @@
+         view->numa_policy = numa_preferred_node == AIMTK_NUMA_NODE_DEFAULT ? 0 :
+                             (numa_preferred_node == AIMTK_NUMA_NODE_AUTO ? 1 : 2);
+         view->numa_preferred_node = numa_preferred_node;
+-        view->disk_size_bytes = telemetry_disk_size;
++        view->disk_size_bytes = (ULONGLONG)InterlockedCompareExchange64(&telemetry_disk_size, 0, 0);
++        view->resize_supported = (dynamic_ramdisk &&
++            InterlockedCompareExchange(&resize_available, 0, 0) &&
++            InterlockedCompareExchange(&resize_ntfs_volume, 0, 0)) ? 1UL : 0UL;
+         view->allocated_bytes = allocated > 0 ? (ULONGLONG)allocated : 0;
+         view->peak_allocated_bytes = (ULONGLONG)InterlockedCompareExchange64(&peak_allocated_bytes, 0, 0);
+         view->read_bytes_total = (ULONGLONG)InterlockedCompareExchange64(&read_bytes_total, 0, 0);
+@@ -344,6 +757,7 @@
+ 
+ static void mem_read(void *buf, int size, __int64 offset)
+ {
++	EnterCriticalSection(&metadata_lock);
+ 	size_t index = offset >> mem_block_size_shift;
+ 	int current_size;
+ 	int block_offset = offset & mem_block_size_mask;
+@@ -360,10 +774,12 @@
+ 		index++;
+ 		size -= current_size;
+ 	} while (size > 0);
++	LeaveCriticalSection(&metadata_lock);
+ }
+ 
+ static void AWE_mem_read(void *buf, int size, __int64 offset)
+ {
++	EnterCriticalSection(&metadata_lock);
+ 	size_t index = offset >> mem_block_size_shift;
+ 	int current_size;
+ 	int block_offset = offset & mem_block_size_mask;
+@@ -381,6 +797,7 @@
+ 		index++;
+ 		size -= current_size;
+ 	} while (size > 0);
++	LeaveCriticalSection(&metadata_lock);
+ }
+ 
+ 
+@@ -418,6 +835,7 @@
+ 
+ static void mem_write(void *buf, int size, __int64 offset)
+ {
++	EnterCriticalSection(&metadata_lock);
+ 	size_t index = offset >> mem_block_size_shift;
+ 	int current_size;
+ 	int block_offset = offset & mem_block_size_mask;
+@@ -466,10 +884,12 @@
+ 		index++;
+ 		size -= current_size;
+ 	} while (size > 0);
++	LeaveCriticalSection(&metadata_lock);
+ }
+ 
+ static void AWE_mem_write(void *buf, int size, __int64 offset)
+ {
++	EnterCriticalSection(&metadata_lock);
+ 	size_t index = offset >> mem_block_size_shift;
+ 	int current_size;
+ 	int block_offset = offset & mem_block_size_mask;
+@@ -528,11 +948,13 @@
+ 		index++;
+ 		size -= current_size;
+ 	} while (size > 0);
++	LeaveCriticalSection(&metadata_lock);
+ }
+ 
+ 
+ static void trim_process(DEVICE_DATA_SET_RANGE *range, int n)
+ {
++	EnterCriticalSection(&metadata_lock);
+ 	size_t index;
+ 	int current_size, block_offset;
+ 	__int64 size;
+@@ -559,10 +981,12 @@
+ 		range++;
+ 		n--;
+ 	}
++	LeaveCriticalSection(&metadata_lock);
+ }
+ 
+ static void AWE_trim_process(DEVICE_DATA_SET_RANGE *range, int n)
+ {
++	EnterCriticalSection(&metadata_lock);
+ 	size_t index;
+ 	int current_size, block_offset;
+ 	__int64 size;
+@@ -591,6 +1015,7 @@
+ 		range++;
+ 		n--;
+ 	}
++	LeaveCriticalSection(&metadata_lock);
+ }
+ 
+ 
+@@ -622,12 +1047,16 @@
+ 	}
+ 
+ 	for (;;) {
+-		if ((not_timer = NtWaitForSingleObject(h_event, FALSE, &clean_timer) == STATUS_SUCCESS)) goto flush_vol;
++		if ((not_timer = NtWaitForSingleObject(h_event, FALSE, &clean_timer) == STATUS_SUCCESS)) {
++			EnterCriticalSection(&cleanup_lock);
++			goto flush_vol;
++		}
+ 
+ 		// check ramdisk activity
+ 		for (;;) {
+ 			InterlockedExchange64(&data_amount, 0);
+ 			Sleep(1000);
++			EnterCriticalSection(&cleanup_lock);
+ flush_vol:
+ 			if (dir_mount_point) {
+ 				((REPARSE_DATA_BUFFER*)file_name)->MountPointReparseBuffer.PathBuffer[0] = 0;
+@@ -640,6 +1069,7 @@
+ 			FlushFileBuffers(h_vol);
+ 			if (not_timer || InterlockedCompareExchange64(&data_amount, 0, 0) < (LONG64)max_activity) break;
+ 			NtClose(h_vol);
++			LeaveCriticalSection(&cleanup_lock);
+ 		}
+ 
+ 		// check whether the space between used bytes and allocated blocks has increased
+@@ -693,7 +1123,12 @@
+ 			NtFsControlFile(h_vol, NULL, NULL, NULL, &iosb, FSCTL_GET_VOLUME_BITMAP, &mfd.StartingVcn, sizeof mfd.StartingVcn, clean_buf, buf_size);
+ 			for (;;) {
+ 				i = 0; do {
+-					if (physical ? allocated_block[current_mem_block + i] : ptr_table[current_mem_block + i] != NULL) {
++					BOOL metadata_allocated = FALSE;
++					EnterCriticalSection(&metadata_lock);
++					if (current_mem_block + i >= 0 && (SIZE_T)(current_mem_block + i) < n_total_blocks)
++						metadata_allocated = physical == 1 ? allocated_block[current_mem_block + i] : ptr_table[current_mem_block + i] != NULL;
++					LeaveCriticalSection(&metadata_lock);
++					if (metadata_allocated) {
+ 						for (j = 0;;) {
+ 							bit_pos = mfd.StartingLcn.QuadPart + j;
+ 							if (clean_buf->Buffer[bit_pos >> 3] & (1 << (bit_pos & 7))) break;
+@@ -729,6 +1164,7 @@
+ 		NtClose(mfd.FileHandle);
+ close_vol_handle:
+ 		NtClose(h_vol);
++		LeaveCriticalSection(&cleanup_lock);
+ 	}
+ 	return 0;
+ }
+@@ -866,6 +1302,20 @@
+ 		return 1;
+ 	}
+ 
++	if (resize_event) {
++		HANDLE resize_thread;
++		resize_ready_event = CreateEvent(NULL, TRUE, FALSE, NULL);
++		if (resize_ready_event) {
++			resize_thread = CreateThread(NULL, 0, resize_worker, NULL, 0, NULL);
++			if (resize_thread) {
++				InterlockedExchange(&resize_available, TRUE);
++				CloseHandle(resize_thread);
++			} else {
++				CloseHandle(resize_ready_event);
++				resize_ready_event = NULL;
++			}
++		}
++	}
+ 	CreateThread(NULL, 0, Mount, NULL, 0, NULL);
+ 
+ 	t.QuadPart = -100000000;
+@@ -932,6 +1382,9 @@
+ {
+ 	HANDLE h_aimapi, h, h_ffv, h_vol;
+ 	DWORD dw, n_disk = -1, flags, s;
++	BYTE port = IMSCSI_ANY_PORT_NUMBER;
++	STORAGE_DEVICE_NUMBER storage_number;
++	HANDLE (WINAPI *open_disk_ex)(DEVICE_NUMBER, LPBYTE, PSTORAGE_DEVICE_NUMBER);
+ 	ULONGLONG size_byte;
+ 	BOOL vol_ok = FALSE;
+ 	DRIVE_LAYOUT_INFORMATION drv_layout = {1};
+@@ -946,6 +1399,7 @@
+ 	ImScsiCreateDevice = (void*)GetProcAddress(h_aimapi, "ImScsiCreateDevice");
+ 	ImScsiOpenDiskByDeviceNumber = (void*)GetProcAddress(h_aimapi, "ImScsiOpenDiskByDeviceNumber");
+ 	ImScsiRescanScsiAdapter = (void*)GetProcAddress(h_aimapi, "ImScsiRescanScsiAdapter");
++	open_disk_ex = (void*)GetProcAddress(h_aimapi, "ImScsiOpenDiskByDeviceNumberEx");
+ 	for (i = 0; i < 20; i++) {
+ 		n_device = IMSCSI_AUTO_DEVICE_NUMBER;
+ 		size_byte = proxy_info.file_size;
+@@ -959,8 +1413,16 @@
+ 	InterlockedExchange(&telemetry_state, AIMTK_TELEMETRY_STATE_FAILED);
+ 	return 1;
+ create_ok:
+-	while ((h = (HANDLE)ImScsiOpenDiskByDeviceNumber((DEVICE_NUMBER)n_device, IMSCSI_ANY_PORT_NUMBER, &n_disk)) == INVALID_HANDLE_VALUE) {
+-		Sleep(200); ImScsiRescanScsiAdapter();
++	if (open_disk_ex) {
++		while ((h = open_disk_ex((DEVICE_NUMBER)n_device, &port, &storage_number)) == INVALID_HANDLE_VALUE) {
++			Sleep(200); ImScsiRescanScsiAdapter(); port = IMSCSI_ANY_PORT_NUMBER;
++		}
++		n_disk = storage_number.DeviceNumber;
++		physical_disk_number = n_disk;
++	} else {
++		while ((h = (HANDLE)ImScsiOpenDiskByDeviceNumber((DEVICE_NUMBER)n_device, IMSCSI_ANY_PORT_NUMBER, &n_disk)) == INVALID_HANDLE_VALUE) {
++			Sleep(200); ImScsiRescanScsiAdapter();
++		}
+ 	}
+ 	FreeLibrary(h_aimapi);
+ 	disk_attrib.AttributesMask = DISK_ATTRIBUTE_OFFLINE | DISK_ATTRIBUTE_READ_ONLY;
+@@ -1006,6 +1468,10 @@
+ 	return 1;
+ 
+ format:
++	if (wcslen(vol) >= 49) {
++		vol[48] = 0;
++		lstrcpynW(volume_guid_path, vol, _countof(volume_guid_path));
++	}
+ 	if (h_image != INVALID_HANDLE_VALUE)
+ 		vol_size = disk_extent.Extents[0].ExtentLength.QuadPart;
+ 	else if (format_param[0] && !GetVolumeInformation(vol, NULL, 0, NULL, NULL, NULL, NULL, 0)) {
+@@ -1020,8 +1486,14 @@
+ 	_snwprintf(path, _countof(path), L"%s\\", drive_arg);
+ 	vol[48] = '\\';
+ 	if (SetVolumeMountPoint(path, vol) || GetVolumeInformation(path, NULL, 0, NULL, NULL, NULL, NULL, 0)) {
++		WCHAR mounted_fs[32] = {};
++		InterlockedExchange(&resize_ntfs_volume,
++			volume_guid_path[0] &&
++			GetVolumeInformationW(path, NULL, 0, NULL, NULL, NULL,
++				mounted_fs, _countof(mounted_fs)) && _wcsicmp(mounted_fs, L"NTFS") == 0);
+ 		SetVolumeLabel(vol, label);
+ 		InterlockedExchange(&telemetry_state, AIMTK_TELEMETRY_STATE_RUNNING);
++		if (resize_ready_event && dynamic_ramdisk) SetEvent(resize_ready_event);
+ 	} else
+ 		InterlockedExchange(&telemetry_state, AIMTK_TELEMETRY_STATE_FAILED);
+ 	return 0;
+@@ -1113,7 +1585,6 @@
+ 	int argc, numa_arg_index, numa_arg_min_argc;
+ 	WCHAR **argv, **env, *str_ptr;
+ 	_startupinfo si = {};
+-	size_t n_total_blocks;
+ 	HANDLE token;
+ 	TOKEN_PRIVILEGES tok_priv;
+ 	int CPUInfo[4], i;
+@@ -1162,6 +1633,7 @@
+ 		ExitProcess(1);
+ 	}
+ 	drive_arg = argv[1];
++	dynamic_ramdisk = FALSE;
+ 
+ 	str_ptr = image_file_name = argv[2];
+ 	if (argc < 10 || !*str_ptr) goto syntax_help;
+@@ -1178,6 +1650,7 @@
+ 		if ((h_image = CreateFile(argv[2], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL)) == INVALID_HANDLE_VALUE) ExitProcess(1);
+ 		GetFileSizeEx(h_image, (LARGE_INTEGER*)&proxy_info.file_size);
+ 	}
++	dynamic_ramdisk = (h_image == INVALID_HANDLE_VALUE);
+ 
+ 	if ((clean_ratio = _wtoi(argv[3])) == -1) {
+ 		proxy_info.flags = IMDPROXY_FLAG_SUPPORTS_UNMAP;
+@@ -1228,11 +1701,15 @@
+ 
+ 	telemetry_allocation_method = (DWORD)physical;
+ 	telemetry_reclamation_method = clean_ratio == -1 ? 1 : (clean_timer.QuadPart ? 2 : 0);
+-	telemetry_disk_size = proxy_info.file_size;
++	InterlockedExchange64(&telemetry_disk_size, (LONG64)proxy_info.file_size);
+ 	telemetry_memory_block_size = (DWORD)mem_block_size;
+ 	telemetry_init(); /* Monitoring is optional; a mapping failure must not prevent mounting. */
++	InitializeCriticalSection(&metadata_lock);
++	metadata_lock_ready = TRUE;
++	InitializeCriticalSection(&cleanup_lock);
++	cleanup_lock_ready = TRUE;
+ 
+-	n_total_blocks = (proxy_info.file_size + mem_block_size_mask) / mem_block_size;
++	n_total_blocks = (SIZE_T)((proxy_info.file_size + mem_block_size_mask) / mem_block_size);
+ 
+ 	if (physical) {
+ 		tok_priv.PrivilegeCount = 1;
+--- a/RamDiskUI/RamDiskUI.c
++++ b/RamDiskUI/RamDiskUI.c
+@@ -314,6 +314,78 @@
+     buffer[cchBuffer - 1] = 0;
+ }
+ 
++static BOOL monitor_submit_resize(HWND hDlg)
++{
++    WCHAR mapping_name[64], resize_name[80];
++    HANDLE mapping = NULL, event_handle = NULL;
++    AIMTK_RAMDISK_TELEMETRY *control = NULL;
++    DWORD megabytes, error = ERROR_SUCCESS;
++    ULONGLONG bytes;
++    LONG status;
++    BOOL result = FALSE;
++
++    megabytes = GetDlgItemInt(hDlg, ID_MON_RESIZE_MB, NULL, FALSE);
++    if (!megabytes || megabytes > 1048576UL) {
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Enter a growth value from 1 to 1048576 MB");
++        return FALSE;
++    }
++    bytes = (ULONGLONG)megabytes * 1024ULL * 1024ULL;
++
++    AimtkTelemetryMappingName(monitor_path, mapping_name, _countof(mapping_name));
++    AimtkTelemetryResizeEventName(monitor_path, resize_name, _countof(resize_name));
++    mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, mapping_name);
++    if (!mapping) { error = GetLastError(); goto cleanup; }
++    control = (AIMTK_RAMDISK_TELEMETRY*)MapViewOfFile(mapping,
++        FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(*control));
++    if (!control) { error = GetLastError(); goto cleanup; }
++    if (control->magic != AIMTK_TELEMETRY_MAGIC ||
++        control->version != AIMTK_TELEMETRY_VERSION ||
++        control->struct_size < sizeof(*control) || !control->resize_supported ||
++        control->state != AIMTK_TELEMETRY_STATE_RUNNING) {
++        error = ERROR_NOT_SUPPORTED;
++        goto cleanup;
++    }
++    status = InterlockedCompareExchange(&control->resize_status, 0, 0);
++    if (status == AIMTK_RESIZE_STATUS_PENDING ||
++        status == AIMTK_RESIZE_STATUS_IN_PROGRESS) {
++        error = ERROR_BUSY;
++        goto cleanup;
++    }
++    event_handle = OpenEventW(EVENT_MODIFY_STATE, FALSE, resize_name);
++    if (!event_handle) { error = GetLastError(); goto cleanup; }
++
++    /* Reserve the single request slot before writing its payload. */
++    if (InterlockedCompareExchange(&control->resize_status,
++            AIMTK_RESIZE_STATUS_PENDING, status) != status) {
++        error = ERROR_BUSY;
++        goto cleanup;
++    }
++    InterlockedExchange64(&control->resize_request_bytes, (LONG64)bytes);
++    control->resize_error = ERROR_SUCCESS;
++    MemoryBarrier();
++    if (!SetEvent(event_handle)) {
++        error = GetLastError();
++        InterlockedExchange(&control->resize_status, AIMTK_RESIZE_STATUS_FAILED);
++        control->resize_error = error;
++        goto cleanup;
++    }
++    SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize request queued");
++    result = TRUE;
++
++cleanup:
++    if (error != ERROR_SUCCESS) {
++        WCHAR message[96];
++        _snwprintf(message, _countof(message) - 1,
++            error == ERROR_BUSY ? L"A resize request is already active" : L"Resize request failed (error %lu)", error);
++        message[_countof(message) - 1] = 0;
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, message);
++    }
++    if (control) UnmapViewOfFile(control);
++    if (event_handle) CloseHandle(event_handle);
++    if (mapping) CloseHandle(mapping);
++    return result;
++}
++
+ static void monitor_update_dialog(HWND hDlg)
+ {
+     AIMTK_RAMDISK_TELEMETRY snapshot;
+@@ -339,6 +411,9 @@
+         SetDlgItemText(hDlg, ID_MON_METHOD, L"-");
+         SetDlgItemText(hDlg, ID_MON_RECLAIM, L"-");
+         SetDlgItemText(hDlg, ID_MON_NUMA, L"-");
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize requires a running dynamic NTFS RAM disk");
++        EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_MB), FALSE);
++        EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_GO), FALSE);
+         return;
+     }
+ 
+@@ -359,6 +434,27 @@
+     else
+         status = L"Initializing";
+     SetDlgItemText(hDlg, ID_MON_STATUS, status);
++    EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_MB), snapshot.resize_supported && snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING);
++    EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_GO), snapshot.resize_supported && snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING);
++    if (snapshot.resize_status == AIMTK_RESIZE_STATUS_PENDING)
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize request queued");
++    else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_IN_PROGRESS)
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Extending disk, partition and NTFS volume...");
++    else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_SUCCEEDED)
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize completed");
++    else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_PARTIAL) {
++        _snwprintf(text, _countof(text) - 1, L"Disk extended; later step failed (%lu)", snapshot.resize_error);
++        text[_countof(text) - 1] = 0;
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, text);
++    } else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_FAILED) {
++        _snwprintf(text, _countof(text) - 1, L"Resize failed (%lu)", snapshot.resize_error);
++        text[_countof(text) - 1] = 0;
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, text);
++    } else if (!snapshot.resize_supported && snapshot.state == AIMTK_TELEMETRY_STATE_RUNNING) {
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Growth requires a dynamic NTFS RAM disk");
++    } else if (snapshot.resize_status == AIMTK_RESIZE_STATUS_IDLE) {
++        SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Growth extends the disk, partition and NTFS volume");
++    }
+ 
+     monitor_format_size(text, _countof(text), snapshot.disk_size_bytes);
+     SetDlgItemText(hDlg, ID_MON_CAPACITY, text);
+@@ -2052,6 +2148,7 @@
+     switch (Msg) {
+     case WM_INITDIALOG:
+         hwnd[4] = hDlg;
++        SetDlgItemText(hDlg, ID_MON_RESIZE_MB, L"1024");
+         monitor_open_mapping();
+         monitor_update_dialog(hDlg);
+         return TRUE;
+@@ -2060,6 +2157,14 @@
+         if (wParam == 1) monitor_update_dialog(hDlg);
+         return TRUE;
+ 
++    case WM_COMMAND:
++        if (LOWORD(wParam) == ID_MON_RESIZE_GO && HIWORD(wParam) == BN_CLICKED) {
++            if (!monitor_view) monitor_open_mapping();
++            monitor_submit_resize(hDlg);
++            return TRUE;
++        }
++        return FALSE;
++
+     case WM_NOTIFY:
+         if (((NMHDR*)lParam)->code == PSN_SETACTIVE) {
+             monitor_open_mapping();
+--- a/RamDiskUI/resource.rc
++++ b/RamDiskUI/resource.rc
+@@ -80,11 +80,11 @@
+ 	LTEXT "", ID_TEXT1, 22, 226, 220, 9
+ END
+ 
+-TAB4 DIALOGEX 0, 0, 250, 240
++TAB4 DIALOGEX 0, 0, 250, 260
+ 	 FONT 9, "MS Shell Dlg"
+ 	 STYLE DS_SHELLFONT
+ BEGIN
+-	GROUPBOX " Dynamic RAM Disk Monitoring ", ID_TITLE, 7, 8, 235, 225
++	GROUPBOX " Dynamic RAM Disk Monitoring ", ID_TITLE, 7, 8, 235, 245
+ 	LTEXT "Mount point:", -1, 18, 22, 75, 9
+ 	LTEXT "", ID_MON_TARGET, 96, 22, 136, 9
+ 	LTEXT "Status:", -1, 18, 33, 75, 9
+@@ -120,6 +120,10 @@
+ 	LTEXT "NUMA preference:", -1, 18, 199, 95, 9
+ 	LTEXT "", ID_MON_NUMA, 116, 199, 116, 9
+ 	LTEXT "Virtual mode reports committed backing, not resident RAM.", -1, 18, 213, 220, 9
++	LTEXT "Grow by (MB):", -1, 18, 227, 70, 9
++	EDITTEXT ID_MON_RESIZE_MB, 90, 224, 48, 13, ES_NUMBER | WS_TABSTOP
++	PUSHBUTTON "Extend", ID_MON_RESIZE_GO, 146, 223, 55, 15
++	LTEXT "", ID_MON_RESIZE_STATUS, 18, 242, 214, 9
+ END
+ 
+ VAR_DLG DIALOGEX 0, 0, 264, 180
+--- a/RamDiskUI/resource.h
++++ b/RamDiskUI/resource.h
+@@ -78,5 +78,8 @@
+ #define ID_MON_METHOD 715
+ #define ID_MON_RECLAIM 716
+ #define ID_MON_NUMA 718
++#define ID_MON_RESIZE_MB 719
++#define ID_MON_RESIZE_GO 720
++#define ID_MON_RESIZE_STATUS 721
+ 
+ #define ID_SYNC_STATUS 717
+--- a/RamDiskUI/manifest
++++ b/RamDiskUI/manifest
+@@ -4,4 +4,11 @@
+   <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df"/>
+  </dependentAssembly>
+ </dependency>
++<trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
++ <security>
++  <requestedPrivileges>
++   <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
++  </requestedPrivileges>
++ </security>
++</trustInfo>
+ </assembly>
+\ No newline at end of file
+--- a/inc/telemetry.h
++++ b/inc/telemetry.h
+@@ -4,11 +4,18 @@
+ #include <windows.h>
+ 
+ #define AIMTK_TELEMETRY_MAGIC 0x4B544941UL /* "AITK" */
+-#define AIMTK_TELEMETRY_VERSION 2UL
++#define AIMTK_TELEMETRY_VERSION 3UL
+ #define AIMTK_TELEMETRY_STATE_INITIALIZING 0UL
+ #define AIMTK_TELEMETRY_STATE_RUNNING      1UL
+ #define AIMTK_TELEMETRY_STATE_FAILED       2UL
+ 
++#define AIMTK_RESIZE_STATUS_IDLE           0L
++#define AIMTK_RESIZE_STATUS_PENDING        1L
++#define AIMTK_RESIZE_STATUS_IN_PROGRESS    2L
++#define AIMTK_RESIZE_STATUS_SUCCEEDED      3L
++#define AIMTK_RESIZE_STATUS_PARTIAL        4L
++#define AIMTK_RESIZE_STATUS_FAILED         5L
++
+ /*
+  * Shared between RamDyn.exe (writer) and RamDiskUI.exe (reader).
+  * Keep this structure naturally aligned and append new fields only.
+@@ -38,6 +45,11 @@
+     ULONGLONG system_available_bytes;
+     ULONGLONG system_total_bytes;
+     ULONGLONG last_update_tick_ms;
++    /* Control fields are outside the telemetry seqlock. One request at a time. */
++    volatile LONG resize_status;
++    volatile LONG64 resize_request_bytes;
++    DWORD resize_error;
++    DWORD resize_supported;
+ } AIMTK_RAMDISK_TELEMETRY;
+ 
+ /* Case-insensitive FNV-1a hash over UTF-16 code units. */
+@@ -63,4 +75,11 @@
+     name[cchName - 1] = 0;
+ }
+ 
++static __inline void AimtkTelemetryResizeEventName(LPCWSTR path, LPWSTR name, SIZE_T cchName)
++{
++    if (!name || !cchName) return;
++    _snwprintf(name, cchName - 1, L"Global\\AIMtkRamDynResize_%08lX", AimtkTelemetryHash(path));
++    name[cchName - 1] = 0;
++}
++
+ #endif
