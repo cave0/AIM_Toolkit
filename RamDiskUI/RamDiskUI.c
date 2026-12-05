@@ -2105,7 +2105,7 @@ static INT_PTR __stdcall Tab3Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				int selection = (int)SendMessage(hwnd_sync_interval, CB_GETCURSEL, 0, 0);
 				sync_interval = selection >= 0 && selection < _countof(sync_interval_values) ? sync_interval_values[selection] : 0;
 			}
-			sync_active = (sync_flags || sync_interval) && image_file[0];
+			sync_active = (sync_flags || IsDlgButtonChecked(hDlg, ID_CHECK13) || sync_interval) && image_file[0];
 			EnableWindow(hwnd_sync_interval, image_file[0]);
 			EnableWindow(GetDlgItem(hDlg, ID_CHECK9), sync_active);
 			EnableWindow(GetDlgItem(hDlg, ID_CHECK10), sync_active);
