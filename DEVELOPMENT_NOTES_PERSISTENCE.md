@@ -57,7 +57,7 @@
 ## Synchronization semantics and limitations
 
 1. The updates provide **per-file atomic replacement**, not a whole-directory or whole-image transaction. If a run fails halfway through, previously completed file replacements remain committed.
-2. The existing deletion/pruning scan is still performed before the copy scan when the existing “delete removed data” and Archive-related flags are both enabled. Therefore, a later copy failure does not roll back earlier deletions. Back up important data before enabling deletion synchronization.
+2. When the existing “delete removed data” and Archive-related flags are both enabled, the service now performs the copy traversal first and runs the deletion/pruning scan only if that disk's full copy traversal completed without recorded errors. A failed copy therefore leaves destination-only entries untouched. This is not a whole-directory transaction: successful per-file replacements completed before a later copy error remain committed, and a failure during the pruning pass can still leave a partial deletion set. Back up important data before enabling deletion synchronization.
 3. Archive-attribute incremental synchronization is file-level. It is not block-level, sector-level, or a transactional differencing-image format.
 4. Periodic synchronization is a scheduled full traversal that uses the existing Archive-attribute option when enabled. It does not implement journal-based change tracking.
 5. Synchronization before sleep or hibernation is not added in this increment.
@@ -78,7 +78,7 @@
 6. Test source file changing during a copy; expect an error and an Archive bit left set for retry.
 7. Test a locked destination, access denied, full destination volume, missing image, wrong source volume, and an image-unmount failure.
 8. Test interruption by terminating a test synchronization process; on the next service start, confirm a stale `RUNNING` record is marked failed/interrupted.
-9. Test the delete-removed-data option only with disposable source/destination trees. Confirm that the documented deletion-before-copy limitation is understood.
+9. Test the delete-removed-data option with disposable source/destination trees. Inject a copy failure (for example, destination volume full or access denied) and verify that no destination-only entries are pruned during that run. Then run a clean synchronization and verify that stale destination entries are removed. Remember that per-file replacements and a pruning pass are not a single whole-directory transaction.
 10. Verify all registry status values and compare copied files, alternate streams, timestamps, ACLs, and file attributes against the expected source state.
 11. Repeat with mount-point profiles as well as drive-letter profiles.
 
