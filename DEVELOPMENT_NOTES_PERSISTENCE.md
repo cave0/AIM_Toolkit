@@ -41,6 +41,7 @@
 
 ### `RamDiskUI/RamDiskUI.c`
 
+- Added a per-profile Data-tab checkbox for best-effort sync on sleep/hibernation, stored in `SyncFlags` bit `0x10`.
 - Added `SyncInterval` to the set of profile-persisted synchronization settings.
 - Added the periodic interval selector and synchronization status display to the Data tab.
 - Displays status, last error, interruption warning, last successful run, files copied, and bytes copied. Status is refreshed while the Data tab is active.
@@ -53,8 +54,8 @@
 
 ### `RamDiskUI/resource.h` and `RamDiskUI/resource.rc`
 
-- Added the periodic interval combo-box resource ID and synchronization status control.
-- Expanded the Data tab to include interval selection and status text.
+- Added the suspend-sync checkbox resource ID, periodic interval combo-box resource ID, and synchronization status control.
+- Expanded the Data tab to include the sleep/hibernate option, interval selection, and status text.
 - Retained the Monitoring tab and telemetry controls from the previous increment.
 
 ## Synchronization semantics and limitations
