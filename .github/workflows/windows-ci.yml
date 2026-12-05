@@ -33,10 +33,10 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Set up MSYS2 MINGW64 (MSVCRT) toolchain
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          location: C:\msys64
           update: true
           install: >-
             mingw-w64-x86_64-gcc
@@ -45,7 +45,9 @@ jobs:
       - name: Verify toolchain location
         shell: pwsh
         run: |
-          $mingwRoot = 'C:\msys64\mingw64'
+          $msys2Root = '${{ steps.msys2.outputs.msys2-location }}'
+          if ([string]::IsNullOrWhiteSpace($msys2Root)) { throw 'MSYS2 setup action did not publish msys2-location.' }
+          $mingwRoot = Join-Path $msys2Root 'mingw64'
           foreach ($tool in @('gcc.exe', 'windres.exe', 'objdump.exe')) {
             $path = Join-Path $mingwRoot "bin\$tool"
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
