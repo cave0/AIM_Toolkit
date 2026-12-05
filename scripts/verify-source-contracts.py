@@ -57,6 +57,11 @@ def main() -> int:
     require(ramdyn, r"resp_block->errorno\s*=\s*io_success\s*\?\s*0\s*:\s*1", "proxy response reports failed I/O")
     require(ramdyn, r"resp_block->length\s*=\s*io_success\s*\?\s*req_block->length\s*:\s*0", "failed reads do not return stale data")
     require(ramdyn, r"static BOOL allocate_nt_region\s*\(", "checked startup metadata allocator")
+    require(ramdyn, r"mount_handle\s*=\s*CreateFileW\(drive_arg[\s\S]*?if\s*\(mount_handle\s*==\s*INVALID_HANDLE_VALUE\)\s*return\s+0;", "folder-mounted cleanup stops when the mount-point handle cannot be opened")
+    require(ramdyn, r"DeviceIoControl\(mount_handle,\s*FSCTL_GET_REPARSE_POINT[\s\S]*?if\s*\(!DeviceIoControl[\s\S]*?CloseHandle\(mount_handle\);\s*return\s+0;", "folder-mounted cleanup stops when reparse query fails")
+    require(ramdyn, r"mount_reparse->ReparseTag\s*!=\s*IO_REPARSE_TAG_MOUNT_POINT", "cleanup validates the mount-point reparse tag")
+    require(ramdyn, r"mount_reparse->ReparseDataLength\s*<\s*8[\s\S]*?substitute_length\s*>\s*reparse_payload\s*-\s*substitute_offset", "cleanup validates reparse payload and substitute-name bounds")
+    require(ramdyn, r"volume_path\[volume_chars\]\s*=\s*0;[\s\S]*?_wcsnicmp\(volume_path,\s*L\"\\\\\\?\\\\Volume\{\",\s*11\)", "cleanup requires a volume-GUID substitute target")
     require(ramdyn, r"fail_metadata_allocation\(L\"AWE PFN table\"\)", "AWE metadata allocation failure aborts startup")
     require(ramdyn, r"fail_metadata_allocation\(L\"virtual backing table\"\)", "virtual metadata allocation failure aborts startup")
     if len(re.findall(r"if\s*\(!awe_map_pages\s*\(", ramdyn)) < 4:
