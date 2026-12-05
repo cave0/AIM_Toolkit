@@ -768,11 +768,11 @@ __declspec(noreturn) static void configure_services_and_exit()
 	DWORD dw;
 
 	RD_found = mount_current;
-	sync_found = (reg_sync_flags & 1 || sync_interval) && reg_image_file;
+	sync_found = (reg_sync_flags & 0x11 || sync_interval) && reg_image_file;
 	key_name[1] = '_';
 	for (key_name[0] = '0'; key_name[0] <= 'Z'; key_name[0] == '9' ? key_name[0] = 'A' : key_name[0]++) {
 		if (param_reg_query_dword(L"Awealloc", &dw) == ERROR_SUCCESS) RD_found = TRUE;
-		if (param_reg_query_dword(L"SyncFlags", &dw) == ERROR_SUCCESS && (dw & 1)) sync_found = TRUE;
+		if (param_reg_query_dword(L"SyncFlags", &dw) == ERROR_SUCCESS && (dw & 0x11)) sync_found = TRUE;
 		if (param_reg_query_dword(L"SyncInterval", &dw) == ERROR_SUCCESS &&
 			(dw == 5 || dw == 15 || dw == 30 || dw == 60)) sync_found = TRUE;
 	}
@@ -784,7 +784,7 @@ __declspec(noreturn) static void configure_services_and_exit()
 	if (sync_found) {
 		if (h_svc) {
 			ChangeServiceConfig(h_svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_NO_CHANGE, SERVICE_ERROR_NORMAL, hlp_svc_path, NULL, NULL, L"phdskmnt\0", NULL, NULL, NULL);
-			svc_description.lpDescription = L"Service used for periodic and shutdown RAM-disk synchronization.";
+			svc_description.lpDescription = L"Service used for periodic, shutdown, and suspend-time RAM-disk synchronization.";
 			ChangeServiceConfig2(h_svc, SERVICE_CONFIG_DESCRIPTION, &svc_description);
 			svc_preshutdown_info.dwPreshutdownTimeout = 3600000;
 			ChangeServiceConfig2(h_svc, SERVICE_CONFIG_PRESHUTDOWN_INFO, &svc_preshutdown_info);
@@ -792,7 +792,7 @@ __declspec(noreturn) static void configure_services_and_exit()
 			h_svc = CreateService(h_scman, L"AIMtk-svc", L"AIM Toolkit helper service", SERVICE_CHANGE_CONFIG | SERVICE_START, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
 								  hlp_svc_path, NULL, NULL, L"phdskmnt\0", NULL, NULL);
 			if (h_svc) {
-				svc_description.lpDescription = L"Service used for periodic and shutdown RAM-disk synchronization.";
+				svc_description.lpDescription = L"Service used for periodic, shutdown, and suspend-time RAM-disk synchronization.";
 				ChangeServiceConfig2(h_svc, SERVICE_CONFIG_DESCRIPTION, &svc_description);
 				svc_preshutdown_info.dwPreshutdownTimeout = 3600000;
 				ChangeServiceConfig2(h_svc, SERVICE_CONFIG_PRESHUTDOWN_INFO, &svc_preshutdown_info);
@@ -1576,7 +1576,7 @@ format:
 		wcscpy(&param_name[2], L"RDMountPoint");
 		for (param_name[0] = '0'; param_name[0] <= '9'; param_name[0]++)
 			if (reg_query_dword(param_name, &dw) == ERROR_FILE_NOT_FOUND) break;
-		if (param_name[0] > '9' && (win_boot || ((sync_flags & 1 || sync_interval) && image_file[0])))
+		if (param_name[0] > '9' && (win_boot || ((sync_flags & 0x11 || sync_interval) && image_file[0])))
 			MessageBox(hwnd[0], t[MSG_23], L"AIM Toolkit", MB_ICONWARNING);
 		else {
 			if (win_boot && !copy_list_param(param_name, FALSE)) profile_copy_ok = FALSE;
@@ -2044,6 +2044,8 @@ static INT_PTR __stdcall Tab3Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 
 			for (i = 0; i < 3; i++)
 				CheckDlgButton(hDlg, ID_CHECK8 + i, (sync_flags >> i) & 1);
+			CheckDlgButton(hDlg, ID_CHECK13, (sync_flags >> 4) & 1);
+			SetDlgItemTextW(hDlg, ID_CHECK13, L"Best-effort sync before sleep / hibernation");
 
 			SendMessage(hwnd_edit5, EM_SETLIMITTEXT, _countof(sync_excluded) - 1, 0);
 			SetDlgItemText(hDlg, ID_EDIT5, sync_excluded);
@@ -2093,6 +2095,7 @@ static INT_PTR __stdcall Tab3Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				item_enable = !mount_file;
 			}
 			EnableWindow(hwnd_check8, image_file[0]);
+			EnableWindow(GetDlgItem(hDlg, ID_CHECK13), image_file[0]);
 
 			sync_flags = IsDlgButtonChecked(hDlg, ID_CHECK8);
 			if (LOWORD(wParam) == ID_CHECK8 && sync_flags && is_faststartup_enabled())
@@ -2109,7 +2112,8 @@ static INT_PTR __stdcall Tab3Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 			EnableWindow(GetDlgItem(hDlg, ID_TEXT8), sync_active);
 			EnableWindow(hwnd_edit5, sync_active);
 			EnableWindow(hwnd_pbutton2, sync_active);
-			sync_flags += (IsDlgButtonChecked(hDlg, ID_CHECK9) << 1) + (IsDlgButtonChecked(hDlg, ID_CHECK10) << 2);
+			sync_flags += (IsDlgButtonChecked(hDlg, ID_CHECK9) << 1) + (IsDlgButtonChecked(hDlg, ID_CHECK10) << 2) +
+				(IsDlgButtonChecked(hDlg, ID_CHECK13) << 4);
 
 			if (LOWORD(wParam) == ID_PBUTTON1) {
 				ZeroMemory(&bi, sizeof bi);
