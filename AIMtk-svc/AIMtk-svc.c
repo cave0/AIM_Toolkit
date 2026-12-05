@@ -23,6 +23,7 @@ static BOOL (WINAPI *ImScsiRemoveDeviceByMountPoint)(HWND, LPCWSTR);
 #define PERIODIC_CHECK_MS 60000
 
 static HANDLE stop_event = NULL;
+static HANDLE sleep_sync_request_event = NULL;
 static SERVICE_STATUS_HANDLE SvcStatusHandle;
 static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT, NO_ERROR, 0, 0, 3600000};
 
@@ -34,8 +35,6 @@ static ULONGLONG sync_files_copied, sync_bytes_copied, sync_files_deleted;
 static DWORD sync_first_error, sync_error_count;
 static BOOL sync_any_error;
 static volatile LONG shutdown_started;
-static HANDLE sleep_sync_done_event;
-static volatile LONG sleep_sync_active;
 static ULONGLONG sync_deadline_tick;
 static BOOL sync_deadline_reported;
 
@@ -842,9 +841,14 @@ static void recover_interrupted_syncs(void)
 
 static DWORD WINAPI sleep_sync_thread(LPVOID lpParam)
 {
-	save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
-	InterlockedExchange(&sleep_sync_active, 0);
-	if (sleep_sync_done_event) SetEvent(sleep_sync_done_event);
+	HANDLE wait_handles[2] = {stop_event, sleep_sync_request_event};
+	DWORD wait_result;
+	for (;;) {
+		wait_result = WaitForMultipleObjects(2, wait_handles, FALSE, INFINITE);
+		if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_FAILED) break;
+		if (wait_result == WAIT_OBJECT_0 + 1)
+			save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+	}
 	return 0;
 }
 
@@ -880,21 +884,10 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 		}
 
 		case SERVICE_CONTROL_POWEREVENT:
-		{
-			HANDLE thread;
-			if (dwEventType == PBT_APMSUSPEND && sleep_sync_done_event &&
-				!InterlockedCompareExchange(&shutdown_started, 0, 0) &&
-				InterlockedCompareExchange(&sleep_sync_active, 1, 0) == 0) {
-				ResetEvent(sleep_sync_done_event);
-				thread = CreateThread(NULL, 0, sleep_sync_thread, NULL, 0, NULL);
-				if (thread) CloseHandle(thread);
-				else {
-					InterlockedExchange(&sleep_sync_active, 0);
-					SetEvent(sleep_sync_done_event);
-				}
-			}
+			if (dwEventType == PBT_APMSUSPEND && sleep_sync_request_event &&
+				!InterlockedCompareExchange(&shutdown_started, 0, 0))
+				SetEvent(sleep_sync_request_event);
 			return NO_ERROR;
-		}
 
 		case SERVICE_CONTROL_STOP:
 			SetEvent(stop_event);
@@ -910,17 +903,21 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 
 static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 {
-	HANDLE periodic_thread;
+	HANDLE periodic_thread, sleep_thread;
 	SvcStatusHandle = RegisterServiceCtrlHandlerEx(L"", HandlerEx, NULL);
 	SetServiceStatus(SvcStatusHandle, &SvcStatus);
 	recover_interrupted_syncs();
 	periodic_thread = CreateThread(NULL, 0, periodic_sync_thread, NULL, 0, NULL);
+	sleep_thread = CreateThread(NULL, 0, sleep_sync_thread, NULL, 0, NULL);
 	WaitForSingleObject(stop_event, INFINITE);
 	if (periodic_thread) {
 		WaitForSingleObject(periodic_thread, INFINITE);
 		CloseHandle(periodic_thread);
 	}
-	if (sleep_sync_done_event) WaitForSingleObject(sleep_sync_done_event, INFINITE);
+	if (sleep_thread) {
+		WaitForSingleObject(sleep_thread, INFINITE);
+		CloseHandle(sleep_thread);
+	}
 	SvcStatus.dwCurrentState = SERVICE_STOPPED;
 	SetServiceStatus(SvcStatusHandle, &SvcStatus);
 }
@@ -938,12 +935,12 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 		exit_code = save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_MANUAL);
 	else {
 		stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
-		sleep_sync_done_event = CreateEvent(NULL, TRUE, TRUE, NULL);
-		if (stop_event && sleep_sync_done_event) StartServiceCtrlDispatcher(DispatchTable);
+		sleep_sync_request_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+		if (stop_event && sleep_sync_request_event) StartServiceCtrlDispatcher(DispatchTable);
 		else {
 			exit_code = GetLastError();
 			if (stop_event) CloseHandle(stop_event);
-			if (sleep_sync_done_event) CloseHandle(sleep_sync_done_event);
+			if (sleep_sync_request_event) CloseHandle(sleep_sync_request_event);
 		}
 	}
 
