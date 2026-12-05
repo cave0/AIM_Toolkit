@@ -81,10 +81,34 @@ $cabListing = & $expand -D $cabPath 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) {
     throw ("The generated cabinet failed the Expand validation:" + [Environment]::NewLine + $cabListing)
 }
-if ($cabListing -notmatch 'driver\\Win10\\x64\\phdskmnt.sys' -or
-    $cabListing -notmatch 'RamDyn.exe' -or
-    $cabListing -notmatch 'aimapi.dll') {
-    throw ("The generated cabinet is missing an expected payload file:" + [Environment]::NewLine + $cabListing)
+
+# expand.exe -D prints cabinet members by basename, not their stored destination paths.
+# Check every expected entry so a truncated or incomplete CAB cannot pass validation.
+$expectedCabMembers = @(
+    'aim_cli.exe',
+    'aim_ll.exe',
+    'aimapi.dll',
+    'AIMtk-Dlg.exe',
+    'AIMtk-svc.exe',
+    'config.exe',
+    'MountImg.exe',
+    'RamDiskUI.exe',
+    'RamDyn.exe',
+    'english.txt',
+    'phdskmnt.cat',
+    'phdskmnt.inf',
+    'aimwrfltr.sys',
+    'awealloc.sys',
+    'deviodrv.sys',
+    'deviosvc.exe',
+    'phdskmnt.sys',
+    'VhdAccess.sys'
+)
+foreach ($member in $expectedCabMembers) {
+    $memberPattern = '(?im):\s*' + [regex]::Escape($member) + '\s*$'
+    if ($cabListing -notmatch $memberPattern) {
+        throw "The generated cabinet is missing expected member '$member':$([Environment]::NewLine)$cabListing"
+    }
 }
 
 New-Item -ItemType Directory -Path $releaseOut -Force | Out-Null
