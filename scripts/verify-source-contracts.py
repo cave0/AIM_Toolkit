@@ -470,7 +470,7 @@ def main() -> int:
     require(ui, r"Create TEMP/cache folders", "TEMP option label advertises standard cache-folder creation")
     require(ui, r"Allocation unit size:", "format-size control uses the Windows allocation-unit terminology")
     require(ui, r"static DWORD cluster = 0, quick_format = TRUE", "new profiles default to quick format for newly created RAM disks")
-    require(service, r"reg_quick_format = TRUE", "startup profiles without a saved format preference default to quick format")
+    require(ui, r"reg_quick_format = TRUE", "startup profiles without a saved format preference default to quick format")
     require(ui, r"ID_CHECK13", "Data tab exposes suspend synchronization option")
     require(ui, r"IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*<<\s*4", "suspend synchronization option persists in profile flags")
     require(ui, r"sync_active\s*=\s*\(sync_flags\s*\|\|\s*IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*\|\|\s*sync_interval\)\s*&&\s*image_file\[0\]", "sleep-only profiles can configure copy policies")
