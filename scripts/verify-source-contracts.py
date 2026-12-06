@@ -113,7 +113,7 @@ def main() -> int:
                  "leading zero integer rejected", "negative integer rejected",
                  "WantedDrive lowercase rejected", "duplicate profile slot", "invalid UTF-8 bytes",
                  "JSON nesting limit", "JSON token limit", "one-megabyte input limit"):
-        require(cli_runtime_tests, rf"Name '{re.escape(case)}'", f"CLI runtime test covers {case}")
+        require(cli_runtime_tests, rf"(?:-Name\s+|Name\s*=\s*)'{re.escape(case)}'", f"CLI runtime test covers {case}")
     require(cli_runtime_tests, r'file-system value \{0\}', "CLI runtime tests all file-system/compression combinations")
     require(cli_runtime_tests, r'NUMA sentinel \{0\}', "CLI runtime tests the two NUMA sentinel encodings")
     require(cli_runtime_tests, r'sync interval \{0\}', "CLI runtime tests every supported sync interval")
