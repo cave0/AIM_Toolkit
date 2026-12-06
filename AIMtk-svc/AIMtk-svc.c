@@ -56,28 +56,87 @@ static BOOL sync_deadline_expired(void)
 	return TRUE;
 }
 
-static void set_disk_value(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR value_suffix,
-	DWORD value_type, const void *value_data, DWORD value_size)
+static void make_disk_value_name(WCHAR *value_name, size_t value_name_count,
+	WCHAR disk_key, DWORD wanted_drive, LPCWSTR value_suffix)
 {
-	WCHAR value_name[64];
 	if (disk_key == wanted_drive && disk_key >= L'A' && disk_key <= L'Z')
-		lstrcpynW(value_name, value_suffix, _countof(value_name));
+		lstrcpynW(value_name, value_suffix, (int)value_name_count);
 	else {
 		value_name[0] = disk_key;
 		value_name[1] = L'_';
-		lstrcpynW(value_name + 2, value_suffix, _countof(value_name) - 2);
+		lstrcpynW(value_name + 2, value_suffix, (int)value_name_count - 2);
 	}
-	RegSetValueExW(key, value_name, 0, value_type, (const BYTE*)value_data, value_size);
 }
 
-static void set_disk_dword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, DWORD value)
+static LONG set_disk_value(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR value_suffix,
+	DWORD value_type, const void *value_data, DWORD value_size)
 {
-	set_disk_value(key, disk_key, wanted_drive, suffix, REG_DWORD, &value, sizeof value);
+	WCHAR value_name[64];
+	make_disk_value_name(value_name, _countof(value_name), disk_key, wanted_drive, value_suffix);
+	return RegSetValueExW(key, value_name, 0, value_type, (const BYTE*)value_data, value_size);
 }
 
-static void set_disk_qword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, ULONGLONG value)
+static LONG set_disk_dword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, DWORD value)
 {
-	set_disk_value(key, disk_key, wanted_drive, suffix, REG_QWORD, &value, sizeof value);
+	return set_disk_value(key, disk_key, wanted_drive, suffix, REG_DWORD, &value, sizeof value);
+}
+
+static LONG set_disk_qword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, ULONGLONG value)
+{
+	return set_disk_value(key, disk_key, wanted_drive, suffix, REG_QWORD, &value, sizeof value);
+}
+
+static BOOL read_disk_sync_generation(HKEY key, WCHAR disk_key, DWORD wanted_drive,
+	DWORD *generation, DWORD *error_out)
+{
+	WCHAR value_name[64];
+	DWORD type = 0, size = sizeof(*generation);
+	LONG error;
+	if (!generation) {
+		if (error_out) *error_out = ERROR_INVALID_PARAMETER;
+		return FALSE;
+	}
+	make_disk_value_name(value_name, _countof(value_name), disk_key, wanted_drive, L"SyncGeneration");
+	*generation = 0;
+	error = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)generation, &size);
+	if (error == ERROR_FILE_NOT_FOUND)
+		return TRUE;
+	if (error != ERROR_SUCCESS || type != REG_DWORD || size != sizeof(*generation)) {
+		if (error_out) *error_out = error == ERROR_SUCCESS ? ERROR_INVALID_DATA : (DWORD)error;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* Must be called while holding Global\\AIMtkSyncMutex. */
+static BOOL begin_disk_sync_status_update(HKEY key, WCHAR disk_key, DWORD wanted_drive,
+	DWORD *odd_generation, DWORD *error_out)
+{
+	DWORD generation = 0, error = ERROR_SUCCESS;
+	if (!read_disk_sync_generation(key, disk_key, wanted_drive, &generation, &error)) {
+		if (error_out) *error_out = error;
+		return FALSE;
+	}
+	if (generation & 1) generation++;
+	generation++;
+	error = (DWORD)set_disk_dword(key, disk_key, wanted_drive, L"SyncGeneration", generation);
+	if (error != ERROR_SUCCESS) {
+		if (error_out) *error_out = error;
+		return FALSE;
+	}
+	if (odd_generation) *odd_generation = generation;
+	return TRUE;
+}
+
+static BOOL end_disk_sync_status_update(HKEY key, WCHAR disk_key, DWORD wanted_drive,
+	DWORD odd_generation, DWORD *error_out)
+{
+	LONG error = set_disk_dword(key, disk_key, wanted_drive, L"SyncGeneration", odd_generation + 1);
+	if (error != ERROR_SUCCESS) {
+		if (error_out) *error_out = (DWORD)error;
+		return FALSE;
+	}
+	return TRUE;
 }
 
 static void append_hex8(WCHAR *destination, DWORD value)
@@ -98,21 +157,61 @@ static ULONGLONG get_filetime_value(const FILETIME *ft)
 	return value.QuadPart;
 }
 
-static void write_disk_sync_status(HKEY key, WCHAR disk_key, DWORD wanted_drive,
-	DWORD status, DWORD error, ULONGLONG started, ULONGLONG duration_ms)
+static BOOL write_disk_sync_running_status(HKEY key, WCHAR disk_key, DWORD wanted_drive,
+	DWORD previous_status, ULONGLONG started)
 {
+	DWORD generation, error = ERROR_SUCCESS;
+	if (!begin_disk_sync_status_update(key, disk_key, wanted_drive, &generation, &error))
+		return FALSE;
+	if (set_disk_dword(key, disk_key, wanted_drive, L"SyncInterrupted",
+		previous_status == SYNC_STATUS_RUNNING) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncLastAttempt", started) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncLastDurationMs", 0) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesCopied", 0) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncBytesCopied", 0) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesDeleted", 0) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncErrorCount", 0) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncLastError", ERROR_SUCCESS) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncStatus", SYNC_STATUS_RUNNING) != ERROR_SUCCESS)
+		return FALSE; /* Leave the generation odd so readers reject a partial update. */
+	return end_disk_sync_status_update(key, disk_key, wanted_drive, generation, &error);
+}
+
+static BOOL write_disk_sync_status(HKEY key, WCHAR disk_key, DWORD wanted_drive,
+	DWORD status, DWORD error_code, ULONGLONG started, ULONGLONG duration_ms)
+{
+	DWORD generation, error = ERROR_SUCCESS;
 	FILETIME now;
+	if (!begin_disk_sync_status_update(key, disk_key, wanted_drive, &generation, &error))
+		return FALSE;
 	GetSystemTimeAsFileTime(&now);
-	set_disk_qword(key, disk_key, wanted_drive, L"SyncLastAttempt", started);
-	set_disk_qword(key, disk_key, wanted_drive, L"SyncLastDurationMs", duration_ms);
-	set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesCopied", sync_files_copied);
-	set_disk_qword(key, disk_key, wanted_drive, L"SyncBytesCopied", sync_bytes_copied);
-	set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesDeleted", sync_files_deleted);
-	set_disk_dword(key, disk_key, wanted_drive, L"SyncErrorCount", sync_error_count);
-	set_disk_dword(key, disk_key, wanted_drive, L"SyncLastError", error);
-	set_disk_dword(key, disk_key, wanted_drive, L"SyncStatus", status);
-	if (status == SYNC_STATUS_SUCCESS)
-		set_disk_qword(key, disk_key, wanted_drive, L"SyncLastSuccess", get_filetime_value(&now));
+	if (set_disk_qword(key, disk_key, wanted_drive, L"SyncLastAttempt", started) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncLastDurationMs", duration_ms) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesCopied", sync_files_copied) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncBytesCopied", sync_bytes_copied) != ERROR_SUCCESS ||
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncFilesDeleted", sync_files_deleted) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncErrorCount", sync_error_count) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncLastError", error_code) != ERROR_SUCCESS)
+		return FALSE;
+	if (status == SYNC_STATUS_SUCCESS &&
+		set_disk_qword(key, disk_key, wanted_drive, L"SyncLastSuccess", get_filetime_value(&now)) != ERROR_SUCCESS)
+		return FALSE;
+	if (set_disk_dword(key, disk_key, wanted_drive, L"SyncStatus", status) != ERROR_SUCCESS)
+		return FALSE;
+	return end_disk_sync_status_update(key, disk_key, wanted_drive, generation, &error);
+}
+
+static BOOL recover_disk_sync_status(HKEY key, WCHAR disk_key, DWORD wanted_drive)
+{
+	DWORD generation, error = ERROR_SUCCESS;
+	if (!begin_disk_sync_status_update(key, disk_key, wanted_drive, &generation, &error))
+		return FALSE;
+	if (set_disk_dword(key, disk_key, wanted_drive, L"SyncInterrupted", 1) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncStatus", SYNC_STATUS_FAILED) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncErrorCount", 1) != ERROR_SUCCESS ||
+		set_disk_dword(key, disk_key, wanted_drive, L"SyncLastError", ERROR_PROCESS_ABORTED) != ERROR_SUCCESS)
+		return FALSE;
+	return end_disk_sync_status_update(key, disk_key, wanted_drive, generation, &error);
 }
 
 
@@ -633,13 +732,9 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		stored_status = 0;
 		data_size = sizeof stored_status;
 		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&stored_status, &data_size);
-		if (stored_status == SYNC_STATUS_RUNNING)
-			set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncInterrupted", 1);
-		else
-			set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncInterrupted", 0);
-		set_disk_qword(reg_key, key_name[0], wanted_drive, L"SyncLastAttempt", now_value_local);
-		set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncStatus", SYNC_STATUS_RUNNING);
-		set_disk_dword(reg_key, key_name[0], wanted_drive, L"SyncLastError", ERROR_SUCCESS);
+		if (!write_disk_sync_running_status(reg_key, key_name[0], wanted_drive,
+				stored_status, now_value_local))
+			set_sync_error(ERROR_WRITE_FAULT);
 
 		lstrcpyW(&key_name[2], L"VolumeID");
 		data_size = sizeof reg_volume_id;
@@ -756,9 +851,12 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 			if (!ImScsiRemoveDeviceByMountPoint(NULL, temp_letter)) set_sync_error(GetLastError());
 		duration_ms = GetTickCount64() - start_tick;
 		disk_error = sync_first_error != ERROR_SUCCESS;
-		write_disk_sync_status(reg_key, key_name[0], wanted_drive,
-			disk_error ? SYNC_STATUS_FAILED : SYNC_STATUS_SUCCESS,
-			disk_error ? sync_first_error : ERROR_SUCCESS, now_value_local, duration_ms);
+		if (!write_disk_sync_status(reg_key, key_name[0], wanted_drive,
+				disk_error ? SYNC_STATUS_FAILED : SYNC_STATUS_SUCCESS,
+				disk_error ? sync_first_error : ERROR_SUCCESS, now_value_local, duration_ms)) {
+			sync_any_error = TRUE;
+			if (!overall_error) overall_error = ERROR_WRITE_FAULT;
+		}
 		if (disk_error) {
 			sync_any_error = TRUE;
 			if (!overall_error) overall_error = sync_first_error;
@@ -822,15 +920,15 @@ static void recover_interrupted_syncs(void)
 		key_name[1] = L'_';
 		for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
 			WCHAR *key_ptr = key_name[0] == wanted_drive ? &key_name[2] : key_name;
+			DWORD generation = 0, generation_error = ERROR_SUCCESS;
+			BOOL generation_odd = read_disk_sync_generation(key, key_name[0],
+				wanted_drive, &generation, &generation_error) && (generation & 1);
 			lstrcpyW(&key_name[2], L"SyncStatus");
 			status = 0;
 			data_size = sizeof status;
-			if (RegQueryValueExW(key, key_ptr, NULL, NULL, (BYTE*)&status, &data_size) == ERROR_SUCCESS &&
-				status == SYNC_STATUS_RUNNING) {
-				set_disk_dword(key, key_name[0], wanted_drive, L"SyncInterrupted", 1);
-				set_disk_dword(key, key_name[0], wanted_drive, L"SyncStatus", SYNC_STATUS_FAILED);
-				set_disk_dword(key, key_name[0], wanted_drive, L"SyncErrorCount", 1);
-				set_disk_dword(key, key_name[0], wanted_drive, L"SyncLastError", ERROR_PROCESS_ABORTED);
+			if ((RegQueryValueExW(key, key_ptr, NULL, NULL, (BYTE*)&status, &data_size) == ERROR_SUCCESS &&
+					status == SYNC_STATUS_RUNNING) || generation_odd) {
+				recover_disk_sync_status(key, key_name[0], wanted_drive);
 			}
 		}
 		RegCloseKey(key);
