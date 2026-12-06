@@ -1,6 +1,6 @@
 # AIM Toolkit: Windows 10 x64 monitoring increment
 
-This source change adds the first monitoring milestone only. It does not modify the Arsenal kernel driver, implement NUMA allocation, change persistence behaviour, or implement live resizing.
+This increment extends the Monitoring page with checkpointed lifetime statistics. It does not modify the Arsenal kernel driver, implement NUMA allocation, or change RAM-disk content/image persistence behaviour.
 
 ## Changed files
 
