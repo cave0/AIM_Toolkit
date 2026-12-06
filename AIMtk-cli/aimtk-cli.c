@@ -1348,7 +1348,8 @@ static void wbuf_compact_json(WBUF *buffer)
 }
 
 static BOOL print_live_status_json(LPCWSTR mount_point,
-    const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms, BOOL compact)
+    const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms,
+    BOOL compact, WCHAR profile_slot)
 {
     WBUF output = {0};
     ULONGLONG system_available = snapshot->system_available_bytes;
@@ -1359,6 +1360,11 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
 
     wbuf_text(&output, L"{\n  \"mountPoint\": ");
     wbuf_json_string(&output, mount_point);
+    if (profile_slot) {
+        WCHAR slot_text[2] = {profile_slot, 0};
+        wbuf_text(&output, L",\n  \"profileSlot\": ");
+        wbuf_json_string(&output, slot_text);
+    }
     wbuf_text(&output, L",\n  \"telemetryAvailable\": true");
     wbuf_text(&output, L",\n  \"state\": ");
     wbuf_json_string(&output, telemetry_state_name(snapshot->state));
@@ -1504,7 +1510,7 @@ static BOOL status_command(LPCWSTR mount_point, BOOL json_output)
     now = GetTickCount64();
     age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
     return json_output ?
-        print_live_status_json(mount_point, &snapshot, age_ms, FALSE) :
+        print_live_status_json(mount_point, &snapshot, age_ms, FALSE, 0) :
         print_live_status_human(mount_point, &snapshot, age_ms);
 }
 
@@ -1540,11 +1546,16 @@ static BOOL profile_mount_point(const PROFILE *profile,
     return FALSE;
 }
 
-static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error)
+static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error, WCHAR profile_slot)
 {
     WBUF output = {0};
     wbuf_text(&output, L"{\n  \"mountPoint\": ");
     wbuf_json_string(&output, mount_point);
+    if (profile_slot) {
+        WCHAR slot_text[2] = {profile_slot, 0};
+        wbuf_text(&output, L",\n  \"profileSlot\": ");
+        wbuf_json_string(&output, slot_text);
+    }
     wbuf_text(&output, L",\n  \"telemetryAvailable\": false,\n  \"windowsError\": ");
     wbuf_number(&output, error);
     wbuf_text(&output, L"\n}\n");
@@ -1590,7 +1601,7 @@ static BOOL status_all_command(BOOL json_lines)
 
         if (!profile_mount_point(profile, mount_point, _countof(mount_point))) {
             if (json_lines) {
-                if (!print_unavailable_status_json(L"(invalid configured mount point)", ERROR_INVALID_DATA))
+                if (!print_unavailable_status_json(L"(invalid configured mount point)", ERROR_INVALID_DATA, profile->slot))
                     output_ok = FALSE;
             } else {
                 wprintf(L"Profile [%lc]: invalid or missing mount-point configuration\n",
@@ -1604,7 +1615,7 @@ static BOOL status_all_command(BOOL json_lines)
         ++configured;
         if (!read_live_telemetry(mount_point, &snapshot, &error)) {
             if (json_lines) {
-                if (!print_unavailable_status_json(mount_point, error))
+                if (!print_unavailable_status_json(mount_point, error, profile->slot))
                     output_ok = FALSE;
             } else {
                 wprintf(L"Profile [%lc] — %ls: telemetry unavailable (Windows error %lu)\n",
@@ -1617,7 +1628,7 @@ static BOOL status_all_command(BOOL json_lines)
         now = GetTickCount64();
         age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
         if (json_lines) {
-            if (!print_live_status_json(mount_point, &snapshot, age_ms, TRUE))
+            if (!print_live_status_json(mount_point, &snapshot, age_ms, TRUE, profile->slot))
                 output_ok = FALSE;
         } else {
             wprintf(L"Profile [%lc]\n", profile->slot);
