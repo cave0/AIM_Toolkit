@@ -1334,6 +1334,7 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
 
     wbuf_text(&output, L"{\n  \"mountPoint\": ");
     wbuf_json_string(&output, mount_point);
+    wbuf_text(&output, L",\n  \"telemetryAvailable\": true");
     wbuf_text(&output, L",\n  \"state\": ");
     wbuf_json_string(&output, telemetry_state_name(snapshot->state));
     wbuf_text(&output, L",\n  \"processId\": ");
@@ -1481,6 +1482,137 @@ static BOOL status_command(LPCWSTR mount_point, BOOL json_output)
         print_live_status_human(mount_point, &snapshot, age_ms);
 }
 
+static BOOL profile_mount_point(const PROFILE *profile,
+    LPWSTR mount_point, SIZE_T mount_point_chars)
+{
+    DWORD i;
+    if (!profile || !mount_point || mount_point_chars < 3)
+        return FALSE;
+
+    if (profile->slot >= L'A' && profile->slot <= L'Z') {
+        mount_point[0] = profile->slot;
+        mount_point[1] = L':';
+        mount_point[2] = 0;
+        return TRUE;
+    }
+
+    if (profile->slot >= L'0' && profile->slot <= L'9') {
+        for (i = 0; i < profile->count; ++i) {
+            const SETTING *setting = &profile->settings[i];
+            size_t length;
+            if (_wcsicmp(setting->name, L"RDMountPoint"))
+                continue;
+            length = wcslen(setting->string_value);
+            if (!length || length >= mount_point_chars)
+                return FALSE;
+            CopyMemory(mount_point, setting->string_value,
+                (length + 1) * sizeof(WCHAR));
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error)
+{
+    WBUF output = {0};
+    wbuf_text(&output, L"{\n  \"mountPoint\": ");
+    wbuf_json_string(&output, mount_point);
+    wbuf_text(&output, L",\n  \"telemetryAvailable\": false,\n  \"windowsError\": ");
+    wbuf_number(&output, error);
+    wbuf_text(&output, L"\n}\n");
+    if (output.failed || !output.data) {
+        free(output.data);
+        fwprintf(stderr, L"Out of memory while building unavailable status JSON.\n");
+        return FALSE;
+    }
+    if (!write_status_json_stdout(output.data)) {
+        fwprintf(stderr, L"Failed writing status JSON to standard output (Windows error %lu).\n",
+            GetLastError());
+        free(output.data);
+        return FALSE;
+    }
+    free(output.data);
+    return TRUE;
+}
+
+/*
+ * Reports every profile stored in the existing configuration registry key.
+ * A configured profile is included even when its RamDyn telemetry mapping is
+ * absent, so callers can distinguish stopped disks from an empty profile list.
+ */
+static BOOL status_all_command(BOOL json_lines)
+{
+    CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
+    DWORD i, configured = 0;
+    BOOL output_ok = TRUE;
+
+    if (!config) return FALSE;
+    if (!load_registry_config(config)) {
+        free(config);
+        return FALSE;
+    }
+
+    for (i = 0; i < config->profile_count; ++i) {
+        const PROFILE *profile = &config->profiles[i];
+        WCHAR mount_point[MAX_PATH];
+        AIMTK_RAMDISK_TELEMETRY snapshot;
+        DWORD error = ERROR_SUCCESS;
+        ULONGLONG now, age_ms;
+
+        if (!profile_mount_point(profile, mount_point, _countof(mount_point))) {
+            if (json_lines) {
+                if (!print_unavailable_status_json(L"(invalid configured mount point)", ERROR_INVALID_DATA))
+                    output_ok = FALSE;
+            } else {
+                wprintf(L"Profile [%lc]: invalid or missing mount-point configuration\n",
+                    profile->slot);
+            }
+            ++configured;
+            if (!output_ok) break;
+            continue;
+        }
+
+        ++configured;
+        if (!read_live_telemetry(mount_point, &snapshot, &error)) {
+            if (json_lines) {
+                if (!print_unavailable_status_json(mount_point, error))
+                    output_ok = FALSE;
+            } else {
+                wprintf(L"Profile [%lc] — %ls: telemetry unavailable (Windows error %lu)\n",
+                    profile->slot, mount_point, error);
+            }
+            if (!output_ok) break;
+            continue;
+        }
+
+        now = GetTickCount64();
+        age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
+        if (json_lines) {
+            if (!print_live_status_json(mount_point, &snapshot, age_ms))
+                output_ok = FALSE;
+        } else {
+            wprintf(L"Profile [%lc]\n", profile->slot);
+            if (!print_live_status_human(mount_point, &snapshot, age_ms))
+                output_ok = FALSE;
+            wprintf(L"\n");
+        }
+        if (!output_ok) break;
+    }
+
+    if (!configured) {
+        if (json_lines)
+            fwprintf(stderr, L"No configured RAM-disk profiles were found.\n");
+        else
+            wprintf(L"No configured RAM-disk profiles were found.\n");
+        output_ok = FALSE;
+    }
+
+    free(config);
+    return output_ok;
+}
+
 static BOOL list_config(void)
 {
     CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
@@ -1520,13 +1652,15 @@ static void usage(void)
         L"Usage:\n"
         L"  aimtk-cli list\n"
         L"  aimtk-cli status <mount-point> [--json]\n"
+        L"  aimtk-cli status --all [--jsonl]\n"
         L"  aimtk-cli export <file.json>\n"
         L"  aimtk-cli validate <file.json>\n"
         L"  aimtk-cli import <file.json>\n\n"
         L"Import merges the supplied defaults/profile values into HKLM\\%ls.\n"
         L"Unspecified settings and profiles are retained. Import requires elevation.\n"
         L"Only recognized AIM configuration fields are read or written; import does not\n"
-        L"mount or unmount disks. status is read-only and reports live telemetry.\n",
+        L"mount or unmount disks. status is read-only and reports live telemetry.\n"
+        L"status --all enumerates configured profiles; --jsonl emits one JSON object per line.\n",
         AIMTK_REG_PATH);
 }
 
@@ -1542,10 +1676,17 @@ int wmain(int argc, WCHAR **argv)
         result = list_config();
     } else if (!_wcsicmp(argv[1], L"status")) {
         BOOL json_output = FALSE;
-        if (argc == 4 && !_wcsicmp(argv[3], L"--json"))
-            json_output = TRUE;
-        else if (argc != 3) { usage(); return 2; }
-        result = status_command(argv[2], json_output);
+        if (!_wcsicmp(argv[2], L"--all")) {
+            if (argc == 4 && !_wcsicmp(argv[3], L"--jsonl"))
+                json_output = TRUE;
+            else if (argc != 3) { usage(); return 2; }
+            result = status_all_command(json_output);
+        } else {
+            if (argc == 4 && !_wcsicmp(argv[3], L"--json"))
+                json_output = TRUE;
+            else if (argc != 3) { usage(); return 2; }
+            result = status_command(argv[2], json_output);
+        }
     } else if (!wcscmp(argv[1], L"export")) {
         if (argc != 3) { usage(); return 2; }
         result = export_config(argv[2]);
