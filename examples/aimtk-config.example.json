@@ -33,7 +33,7 @@
         "ImageFile": "D:\\Images\\Work.img",
         "SyncFlags": 1,
         "SyncInterval": 0,
-        "SyncExcluded": "Temp\\r\\nSystem Volume Information"
+        "SyncExcluded": "Temp\r\nSystem Volume Information"
       }
     }
   ]
