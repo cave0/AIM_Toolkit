@@ -1852,18 +1852,18 @@ static BOOL print_watch_error_json(LPCWSTR mount_point, DWORD error,
 static BOOL watch_command(LPCWSTR mount_point, DWORD interval_ms, BOOL json_lines)
 {
     BOOL output_ok = TRUE;
+    InterlockedExchange(&g_watch_stop_requested, 0);
     if (!SetConsoleCtrlHandler(watch_console_control_handler, TRUE)) {
         fwprintf(stderr, L"Cannot install Ctrl+C handler (Windows error %lu).\n",
             GetLastError());
         return FALSE;
     }
-    InterlockedExchange(&g_watch_stop_requested, 0);
 
     while (!InterlockedCompareExchange(&g_watch_stop_requested, 0, 0)) {
         AIMTK_RAMDISK_TELEMETRY snapshot;
         DWORD error = ERROR_SUCCESS;
         ULONGLONG observed_at_utc = current_filetime_utc();
-        ULONGLONG now, age_ms, deadline;
+        ULONGLONG now, age_ms, deadline = GetTickCount64() + interval_ms;
 
         if (!read_live_telemetry(mount_point, &snapshot, &error)) {
             if (json_lines) {
@@ -1897,7 +1897,6 @@ static BOOL watch_command(LPCWSTR mount_point, DWORD interval_ms, BOOL json_line
         if (!output_ok || InterlockedCompareExchange(&g_watch_stop_requested, 0, 0))
             break;
 
-        deadline = GetTickCount64() + interval_ms;
         while (!InterlockedCompareExchange(&g_watch_stop_requested, 0, 0)) {
             ULONGLONG current = GetTickCount64();
             DWORD remaining;
