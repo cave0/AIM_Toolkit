@@ -100,14 +100,22 @@ def main() -> int:
     for case in ("malformed JSON", "duplicate setting property", "unknown root property",
                  "unsupported format version", "numeric range violation", "uint32 overflow",
                  "wrong setting type", "all numeric lower boundaries", "all numeric upper boundaries",
-                 "escaped Unicode surrogate pair", "file-system value", "NUMA sentinel", "sync interval",
+                 "escaped Unicode surrogate pair",
                  "maximum Label length", "Label over limit", "maximum SyncExcluded length",
                  "SyncExcluded over limit", "maximum RDMountPoint length", "RDMountPoint over limit",
-                 "invalid Unit=3", "invalid BlockSize=11", "invalid FileSystem=512",
+                 "maximum ImageFile length", "ImageFile over limit",
+                 "maximum RunObject length", "RunObject over limit",
+                 "invalid Unit=3", "invalid Cluster=9", "invalid BlockSize=11", "invalid BlockSize=31",
+                 "invalid DynMethod=3", "invalid Awealloc=3", "invalid Dynamic=2",
+                 "invalid FileSystem=4", "invalid FileSystem=512", "invalid SectorSize=1024",
+                 "invalid NumaNode=65536", "invalid SyncInterval=10",
                  "fractional setting value rejected", "boolean setting value rejected",
                  "WantedDrive lowercase rejected", "duplicate profile slot", "invalid UTF-8 bytes",
                  "JSON nesting limit", "JSON token limit", "one-megabyte input limit"):
         require(cli_runtime_tests, rf"Name '{re.escape(case)}'", f"CLI runtime test covers {case}")
+    require(cli_runtime_tests, r'file-system value \{0\}', "CLI runtime tests all file-system/compression combinations")
+    require(cli_runtime_tests, r'NUMA sentinel \{0\}', "CLI runtime tests the two NUMA sentinel encodings")
+    require(cli_runtime_tests, r'sync interval \{0\}', "CLI runtime tests every supported sync interval")
     export_writer = re.search(r"static BOOL write_utf8_file\(.*?\n\}", cli, re.DOTALL)
     if export_writer is None:
         raise AssertionError("CLI atomic export writer not found")
