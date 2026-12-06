@@ -91,6 +91,7 @@ static HANDLE monitor_mapping;
 static const AIMTK_RAMDISK_TELEMETRY *monitor_view;
 static WCHAR monitor_path[MAX_PATH];
 static ULONGLONG monitor_previous_read, monitor_previous_write, monitor_previous_tick;
+static ULONGLONG monitor_gauge_allocated_bytes, monitor_gauge_capacity_bytes;
 static const DWORD sync_interval_values[] = {0, 5, 15, 30, 60};
 
 static RECT circle = {13, 208, 18, 213}, icon_coord = {};
@@ -233,6 +234,7 @@ static void monitor_close_mapping(void)
     monitor_view = NULL;
     monitor_mapping = NULL;
     monitor_previous_read = monitor_previous_write = monitor_previous_tick = 0;
+    monitor_gauge_allocated_bytes = monitor_gauge_capacity_bytes = 0;
 }
 
 static void monitor_get_mount_path(LPWSTR path, SIZE_T cchPath)
@@ -312,6 +314,55 @@ static void monitor_format_rate(WCHAR *buffer, SIZE_T cchBuffer, ULONGLONG bytes
     double rate = elapsed_ms ? ((double)bytes * 1000.0 / (double)elapsed_ms) / (1024.0 * 1024.0) : 0.0;
     _snwprintf(buffer, cchBuffer - 1, L"%.2f MB/s", rate);
     buffer[cchBuffer - 1] = 0;
+}
+
+static void monitor_update_allocation_gauge(HWND hDlg, ULONGLONG allocated_bytes, ULONGLONG capacity_bytes)
+{
+    WCHAR percent_text[16];
+    HWND gauge;
+    double percent;
+
+    monitor_gauge_allocated_bytes = allocated_bytes;
+    monitor_gauge_capacity_bytes = capacity_bytes;
+    if (!capacity_bytes) {
+        lstrcpyW(percent_text, L"-");
+    } else {
+        percent = (double)allocated_bytes * 100.0 / (double)capacity_bytes;
+        if (percent > 100.0) percent = 100.0;
+        _snwprintf(percent_text, _countof(percent_text) - 1, L"%.0f%%", percent);
+        percent_text[_countof(percent_text) - 1] = 0;
+    }
+    SetDlgItemText(hDlg, ID_MON_PERCENT, percent_text);
+    gauge = GetDlgItem(hDlg, ID_MON_GAUGE);
+    if (gauge) InvalidateRect(gauge, NULL, TRUE);
+}
+
+static void monitor_draw_allocation_gauge(const DRAWITEMSTRUCT *draw)
+{
+    RECT interior, used;
+    ULONGLONG allocated, capacity;
+    LONG width, filled_width;
+
+    if (!draw) return;
+    interior = draw->rcItem;
+    FillRect(draw->hDC, &interior, GetSysColorBrush(COLOR_3DFACE));
+    DrawEdge(draw->hDC, &interior, EDGE_SUNKEN, BF_RECT);
+    InflateRect(&interior, -2, -2);
+    if (interior.right <= interior.left || interior.bottom <= interior.top) return;
+    FillRect(draw->hDC, &interior, GetSysColorBrush(COLOR_WINDOW));
+
+    capacity = monitor_gauge_capacity_bytes;
+    if (!capacity) return;
+    allocated = monitor_gauge_allocated_bytes;
+    if (allocated > capacity) allocated = capacity;
+    width = interior.right - interior.left;
+    filled_width = (LONG)(((double)width * (double)allocated) / (double)capacity);
+    if (allocated && filled_width == 0) filled_width = 1;
+    if (filled_width <= 0) return;
+
+    used = interior;
+    used.right = used.left + filled_width;
+    FillRect(draw->hDC, &used, GetSysColorBrush(COLOR_HIGHLIGHT));
 }
 
 static BOOL monitor_submit_resize(HWND hDlg)
@@ -395,6 +446,7 @@ static void monitor_update_dialog(HWND hDlg)
     BOOL resize_enabled;
 
     if (!monitor_view && !monitor_open_mapping()) {
+        monitor_update_allocation_gauge(hDlg, 0, 0);
         SetDlgItemText(hDlg, ID_MON_TARGET, monitor_path[0] ? monitor_path : L"(not selected)");
         SetDlgItemText(hDlg, ID_MON_STATUS, L"No telemetry: select a running dynamic RAM disk");
         SetDlgItemText(hDlg, ID_MON_CAPACITY, L"-");
@@ -423,6 +475,7 @@ static void monitor_update_dialog(HWND hDlg)
     SetDlgItemText(hDlg, ID_MON_TARGET, monitor_path);
     if (!monitor_read_snapshot(&snapshot)) {
         SetDlgItemText(hDlg, ID_MON_STATUS, L"Telemetry update in progress; retrying");
+        monitor_update_allocation_gauge(hDlg, monitor_gauge_allocated_bytes, monitor_gauge_capacity_bytes);
         return;
     }
 
@@ -471,6 +524,7 @@ static void monitor_update_dialog(HWND hDlg)
     SetDlgItemText(hDlg, ID_MON_CAPACITY, text);
     monitor_format_size(text, _countof(text), snapshot.allocated_bytes);
     SetDlgItemText(hDlg, ID_MON_ALLOCATED, text);
+    monitor_update_allocation_gauge(hDlg, snapshot.allocated_bytes, snapshot.disk_size_bytes);
     if (snapshot.lifetime_stats_available) monitor_format_size(text, _countof(text), snapshot.lifetime_peak_allocated_bytes);
     else lstrcpyW(text, L"Not persisted");
     SetDlgItemText(hDlg, ID_MON_PEAK, text);
@@ -2179,6 +2233,13 @@ static INT_PTR __stdcall Tab4Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
         monitor_open_mapping();
         monitor_update_dialog(hDlg);
         return TRUE;
+
+    case WM_DRAWITEM:
+        if (lParam && ((DRAWITEMSTRUCT*)lParam)->CtlID == ID_MON_GAUGE) {
+            monitor_draw_allocation_gauge((const DRAWITEMSTRUCT*)lParam);
+            return TRUE;
+        }
+        return FALSE;
 
     case WM_TIMER:
         if (wParam == 1) monitor_update_dialog(hDlg);
