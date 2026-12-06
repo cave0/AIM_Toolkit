@@ -8,7 +8,7 @@
 #define _WIN32_WINNT 0x0601
 #endif
 #include <windows.h>
-#include "..\\inc\\folders.h"
+#include "..\inc\folders.h"
 #include <stdio.h>
 #include "..\inc\telemetry.h"
 #include <stdlib.h>
