@@ -979,6 +979,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 				goto disk_finished;
 			}
 		}
+
 		lstrcpyW(path_source, L"\\\\?\\");
 		lstrcpyW(&path_source[4], mount_point);
 		i = lstrlenW(path_source);
