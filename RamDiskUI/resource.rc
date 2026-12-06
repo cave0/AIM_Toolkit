@@ -94,41 +94,44 @@ BEGIN
 	LTEXT "", ID_MON_CAPACITY, 116, 45, 116, 9
 	LTEXT "Allocated backing:", -1, 18, 56, 95, 9
 	LTEXT "", ID_MON_ALLOCATED, 116, 56, 116, 9
-	LTEXT "Lifetime peak backing:", -1, 18, 67, 95, 9
-	LTEXT "", ID_MON_PEAK, 116, 67, 116, 9
-	LTEXT "Available physical RAM:", -1, 18, 78, 95, 9
-	LTEXT "", ID_MON_AVAILABLE, 116, 78, 116, 9
-	LTEXT "Read throughput:", -1, 18, 89, 95, 9
-	LTEXT "", ID_MON_READ_RATE, 116, 89, 116, 9
-	LTEXT "Write throughput:", -1, 18, 100, 95, 9
-	LTEXT "", ID_MON_WRITE_RATE, 116, 100, 116, 9
-	LTEXT "Lifetime read:", -1, 18, 111, 95, 9
-	LTEXT "", ID_MON_TOTAL_READ, 116, 111, 116, 9
-	LTEXT "Lifetime written:", -1, 18, 122, 95, 9
-	LTEXT "", ID_MON_TOTAL_WRITE, 116, 122, 116, 9
-	LTEXT "UNMAP-released:", -1, 18, 133, 95, 9
-	LTEXT "", ID_MON_TRIM, 116, 133, 116, 9
-	LTEXT "Zero-write releases:", -1, 18, 144, 95, 9
-	LTEXT "", ID_MON_OTHER, 116, 144, 116, 9
-	LTEXT "Allocation failures:", -1, 18, 155, 95, 9
-	LTEXT "", ID_MON_FAILURES, 116, 155, 116, 9
-	LTEXT "Low-memory warnings:", -1, 18, 166, 95, 9
-	LTEXT "", ID_MON_WARNINGS, 116, 166, 116, 9
-	LTEXT "Allocation method:", -1, 18, 177, 95, 9
-	LTEXT "", ID_MON_METHOD, 116, 177, 116, 9
-	LTEXT "Reclamation method:", -1, 18, 188, 95, 9
-	LTEXT "", ID_MON_RECLAIM, 116, 188, 116, 9
-	LTEXT "NUMA preference:", -1, 18, 199, 95, 9
-	LTEXT "", ID_MON_NUMA, 116, 199, 116, 9
-	LTEXT "Lifetime max read:", -1, 18, 213, 95, 9
-	LTEXT "", ID_MON_MAX_READ, 116, 213, 116, 9
-	LTEXT "Lifetime max write:", -1, 18, 224, 95, 9
-	LTEXT "", ID_MON_MAX_WRITE, 116, 224, 116, 9
-	LTEXT "Virtual mode reports committed backing, not resident RAM.", -1, 18, 240, 220, 9
-	LTEXT "Grow by (MB):", -1, 18, 258, 70, 9
-	EDITTEXT ID_MON_RESIZE_MB, 90, 255, 48, 13, ES_NUMBER | WS_TABSTOP
-	PUSHBUTTON "Extend", ID_MON_RESIZE_GO, 146, 254, 55, 15
-	LTEXT "", ID_MON_RESIZE_STATUS, 18, 276, 214, 9
+	LTEXT "Backing utilization:", -1, 18, 67, 95, 9
+	CONTROL "", ID_MON_GAUGE, "STATIC", SS_OWNERDRAW | WS_CHILD | WS_VISIBLE, 116, 68, 76, 8
+	LTEXT "", ID_MON_PERCENT, 196, 67, 36, 9, SS_RIGHT
+	LTEXT "Lifetime peak backing:", -1, 18, 78, 95, 9
+	LTEXT "", ID_MON_PEAK, 116, 78, 116, 9
+	LTEXT "Available physical RAM:", -1, 18, 89, 95, 9
+	LTEXT "", ID_MON_AVAILABLE, 116, 89, 116, 9
+	LTEXT "Read throughput:", -1, 18, 100, 95, 9
+	LTEXT "", ID_MON_READ_RATE, 116, 100, 116, 9
+	LTEXT "Write throughput:", -1, 18, 111, 95, 9
+	LTEXT "", ID_MON_WRITE_RATE, 116, 111, 116, 9
+	LTEXT "Lifetime read:", -1, 18, 122, 95, 9
+	LTEXT "", ID_MON_TOTAL_READ, 116, 122, 116, 9
+	LTEXT "Lifetime written:", -1, 18, 133, 95, 9
+	LTEXT "", ID_MON_TOTAL_WRITE, 116, 133, 116, 9
+	LTEXT "UNMAP-released:", -1, 18, 144, 95, 9
+	LTEXT "", ID_MON_TRIM, 116, 144, 116, 9
+	LTEXT "Zero-write releases:", -1, 18, 155, 95, 9
+	LTEXT "", ID_MON_OTHER, 116, 155, 116, 9
+	LTEXT "Allocation failures:", -1, 18, 166, 95, 9
+	LTEXT "", ID_MON_FAILURES, 116, 166, 116, 9
+	LTEXT "Low-memory warnings:", -1, 18, 177, 95, 9
+	LTEXT "", ID_MON_WARNINGS, 116, 177, 116, 9
+	LTEXT "Allocation method:", -1, 18, 188, 95, 9
+	LTEXT "", ID_MON_METHOD, 116, 188, 116, 9
+	LTEXT "Reclamation method:", -1, 18, 199, 95, 9
+	LTEXT "", ID_MON_RECLAIM, 116, 199, 116, 9
+	LTEXT "NUMA preference:", -1, 18, 210, 95, 9
+	LTEXT "", ID_MON_NUMA, 116, 210, 116, 9
+	LTEXT "Lifetime max read:", -1, 18, 224, 95, 9
+	LTEXT "", ID_MON_MAX_READ, 116, 224, 116, 9
+	LTEXT "Lifetime max write:", -1, 18, 235, 95, 9
+	LTEXT "", ID_MON_MAX_WRITE, 116, 235, 116, 9
+	LTEXT "Virtual mode reports committed backing, not resident RAM.", -1, 18, 251, 220, 9
+	LTEXT "Grow by (MB):", -1, 18, 269, 70, 9
+	EDITTEXT ID_MON_RESIZE_MB, 90, 266, 48, 13, ES_NUMBER | WS_TABSTOP
+	PUSHBUTTON "Extend", ID_MON_RESIZE_GO, 146, 265, 55, 15
+	LTEXT "", ID_MON_RESIZE_STATUS, 18, 287, 214, 9
 END
 
 VAR_DLG DIALOGEX 0, 0, 264, 180
