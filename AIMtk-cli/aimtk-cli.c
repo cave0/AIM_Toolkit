@@ -417,31 +417,153 @@ static void serialize_settings(WBUF *buffer, const SETTING *settings, DWORD coun
     wbuf_char(buffer, L'}');
 }
 
+static BOOL install_export_file(LPCWSTR temporary_path, LPCWSTR path,
+    DWORD *error_out)
+{
+    DWORD attributes, error;
+
+    attributes = GetFileAttributesW(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        if (ReplaceFileW(path, temporary_path, NULL, 0, NULL, NULL))
+            return TRUE;
+        error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+            goto failed;
+    } else {
+        error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+            goto failed;
+    }
+
+    if (MoveFileExW(temporary_path, path, MOVEFILE_WRITE_THROUGH))
+        return TRUE;
+
+    error = GetLastError();
+    if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
+        if (ReplaceFileW(path, temporary_path, NULL, 0, NULL, NULL))
+            return TRUE;
+        error = GetLastError();
+    }
+
+failed:
+    if (error_out) *error_out = error;
+    return FALSE;
+}
+
 static BOOL write_utf8_file(LPCWSTR path, const WBUF *buffer)
 {
-    HANDLE file;
-    DWORD written = 0;
-    int bytes;
-    char *utf8;
-    BOOL result = FALSE;
-    if (buffer->failed || !buffer->data) return FALSE;
-    bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer->data, (int)buffer->length,
-        NULL, 0, NULL, NULL);
-    if (!bytes) return FALSE;
-    utf8 = (char*)malloc((size_t)bytes);
-    if (!utf8) return FALSE;
-    if (!WideCharToMultiByte(CP_UTF8, 0, buffer->data, (int)buffer->length,
-            utf8, bytes, NULL, NULL)) {
-        free(utf8);
-        return FALSE;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    WCHAR *temporary_path = NULL;
+    const WCHAR *backslash, *forwardslash, *last_separator;
+    size_t prefix_chars, temporary_chars;
+    DWORD offset = 0, written = 0, attempt, error = ERROR_SUCCESS;
+    int bytes, suffix_chars;
+    char *utf8 = NULL;
+    BOOL temporary_created = FALSE, result = FALSE;
+
+    if (!path || !path[0] || !buffer || buffer->failed || !buffer->data ||
+        buffer->length > INT_MAX) {
+        error = ERROR_INVALID_PARAMETER;
+        goto cleanup;
     }
-    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file != INVALID_HANDLE_VALUE) {
-        result = WriteFile(file, utf8, (DWORD)bytes, &written, NULL) && written == (DWORD)bytes;
-        if (!result) fwprintf(stderr, L"Failed writing JSON file (Windows error %lu).\n", GetLastError());
+
+    bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        buffer->data, (int)buffer->length, NULL, 0, NULL, NULL);
+    if (bytes <= 0) {
+        error = GetLastError();
+        goto cleanup;
+    }
+    utf8 = (char*)malloc((size_t)bytes);
+    if (!utf8) {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+        goto cleanup;
+    }
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+            buffer->data, (int)buffer->length, utf8, bytes, NULL, NULL)) {
+        error = GetLastError();
+        goto cleanup;
+    }
+
+    backslash = wcsrchr(path, L'\\');
+    forwardslash = wcsrchr(path, L'/');
+    last_separator = backslash;
+    if (!last_separator || (forwardslash && forwardslash > last_separator))
+        last_separator = forwardslash;
+    prefix_chars = last_separator ? (size_t)(last_separator - path + 1) : 0;
+    if (!last_separator && path[0] && path[1] == L':')
+        prefix_chars = 2; /* Preserve drive-relative paths such as C:export.json. */
+    if (prefix_chars > SIZE_MAX / sizeof(WCHAR) - 48) {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+        goto cleanup;
+    }
+    temporary_chars = prefix_chars + 48;
+    temporary_path = (WCHAR*)malloc(temporary_chars * sizeof(WCHAR));
+    if (!temporary_path) {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+        goto cleanup;
+    }
+    if (prefix_chars)
+        CopyMemory(temporary_path, path, prefix_chars * sizeof(WCHAR));
+    temporary_path[prefix_chars] = 0;
+
+    for (attempt = 0; attempt < 32; ++attempt) {
+        suffix_chars = _snwprintf(temporary_path + prefix_chars,
+            temporary_chars - prefix_chars, L".aimtk-%lu-%llu-%lu.tmp",
+            GetCurrentProcessId(), (unsigned long long)GetTickCount64(), attempt);
+        if (suffix_chars < 0 || (size_t)suffix_chars >= temporary_chars - prefix_chars) {
+            error = ERROR_FILENAME_EXCED_RANGE;
+            goto cleanup;
+        }
+        file = CreateFileW(temporary_path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+            FILE_ATTRIBUTE_TEMPORARY, NULL);
+        if (file != INVALID_HANDLE_VALUE) {
+            temporary_created = TRUE;
+            break;
+        }
+        error = GetLastError();
+        if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS)
+            goto cleanup;
+    }
+    if (file == INVALID_HANDLE_VALUE) {
+        if (error == ERROR_SUCCESS) error = ERROR_FILE_EXISTS;
+        goto cleanup;
+    }
+
+    while (offset < (DWORD)bytes) {
+        DWORD remaining = (DWORD)bytes - offset;
+        if (!WriteFile(file, utf8 + offset, remaining, &written, NULL)) {
+            error = GetLastError();
+            goto cleanup;
+        }
+        if (!written) {
+            error = ERROR_WRITE_FAULT;
+            goto cleanup;
+        }
+        offset += written;
+    }
+    if (!FlushFileBuffers(file)) {
+        error = GetLastError();
+        goto cleanup;
+    }
+    if (!CloseHandle(file)) {
+        error = GetLastError();
+        goto cleanup;
+    }
+    file = INVALID_HANDLE_VALUE;
+
+    if (!install_export_file(temporary_path, path, &error))
+        goto cleanup;
+    result = TRUE;
+
+cleanup:
+    if (file != INVALID_HANDLE_VALUE)
         CloseHandle(file);
-    } else fwprintf(stderr, L"Cannot create '%ls' (Windows error %lu).\n", path, GetLastError());
+    if (!result && temporary_created && temporary_path)
+        DeleteFileW(temporary_path);
+    if (!result)
+        fwprintf(stderr, L"Could not install JSON export at '%ls' (Windows error %lu). The destination was not opened for writing.\n",
+            path ? path : L"(null)", error ? error : ERROR_WRITE_FAULT);
+    free(temporary_path);
     free(utf8);
     return result;
 }

@@ -87,6 +87,27 @@ def main() -> int:
     require(cli, r"if \(!_wcsicmp\(name, L\"WantedDrive\"\)\) \{", "CLI treats drive-letter default as a string in JSON")
     require(cli, r"CONFIG \*config = \(CONFIG\*\)calloc\(1, sizeof\(CONFIG\)\)", "large configuration snapshots are heap allocated")
     require(cli, r"RegFlushKey\(key\)", "CLI flushes imported registry values")
+    export_writer = re.search(r"static BOOL write_utf8_file\(.*?\n\}", cli, re.DOTALL)
+    if export_writer is None:
+        raise AssertionError("CLI atomic export writer not found")
+    require(export_writer.group(0), r"CreateFileW\(temporary_path,[\s\S]*?CREATE_NEW",
+        "CLI creates a new temporary export without truncating the destination")
+    require(export_writer.group(0), r"FlushFileBuffers\(file\)",
+        "CLI flushes the complete temporary export before installation")
+    require(export_writer.group(0), r"install_export_file\(temporary_path,\s*path",
+        "CLI installs the export only after the temporary file is complete")
+    if export_writer.group(0).index("FlushFileBuffers(file)") > export_writer.group(0).index("install_export_file("):
+        raise AssertionError("CLI must flush the temporary export before installing it")
+    require(export_writer.group(0), r"DeleteFileW\(temporary_path\)",
+        "CLI removes abandoned temporary exports")
+    if re.search(r"CreateFileW\(path,[\s\S]*?CREATE_ALWAYS", export_writer.group(0)):
+        raise AssertionError("CLI export must not truncate the destination before a complete replacement is ready")
+    require(cli, r"ReplaceFileW\(path,\s*temporary_path,\s*NULL,\s*0",
+        "CLI atomically replaces an existing export while retaining its security descriptor")
+    require(cli, r"MoveFileExW\(temporary_path,\s*path,\s*MOVEFILE_WRITE_THROUGH\)",
+        "CLI installs a new export with write-through rename")
+    require(cli, r"if \(!last_separator && path\[0\] && path\[1\] == L':'\)",
+        "CLI keeps drive-relative export temporary files on the target drive")
     if "CreateProcess" in cli or "ShellExecute" in cli:
         raise AssertionError("CLI must not execute configured RunObject commands or launch processes")
     if cli_example.get("format") != "AIMToolkitConfig" or cli_example.get("version") != 1:
