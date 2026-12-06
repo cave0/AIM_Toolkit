@@ -5,6 +5,8 @@ cd AIMtk-Dlg
 call comp.bat -
 cd ..\AIMtk-svc
 call comp.bat -
+cd ..\AIMtk-cli
+call comp.bat -
 cd ..\install
 call comp.bat -
 cd ..\MountImg
