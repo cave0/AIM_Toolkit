@@ -74,6 +74,9 @@ def main() -> int:
     require(cli, r"int wmain\(int argc, WCHAR \*\*argv\)", "Unicode console CLI entry point")
     for command in ("list", "export", "validate", "import"):
         require(cli, rf'L"{command}"', f"CLI supports {command}")
+    require(cli, r"validate <file\.json> \[--json\]", "CLI documents machine-readable validation syntax")
+    require(cli, r"static BOOL validate_config_file", "CLI has a dedicated configuration validation entry point")
+    require(cli, r'\\"valid\\"', "CLI JSON validation emits a machine-readable validity field")
     require(cli, r'#define AIMTK_REG_PATH L"SOFTWARE\\\\AIM-tk"', "CLI targets only the AIM configuration registry key")
     require(cli, r"static const FIELD_DEF g_fields\[\]", "CLI uses a fixed registry-field allowlist")
     require(cli, r"#define MAX_JSON_BYTES \(1024UL \* 1024UL\)", "CLI bounds JSON input size")
@@ -93,6 +96,8 @@ def main() -> int:
         "Windows CI executes the built CLI configuration validator")
     require(cli_runtime_tests, r"& \$resolvedCli validate \$casePath",
         "CLI runtime tests invoke the built validator executable")
+    require(cli_runtime_tests, r"JSON validation success", "CLI runtime tests validate successful JSON output")
+    require(cli_runtime_tests, r"JSON validation failure", "CLI runtime tests validate failed JSON output")
     require(cli_runtime_tests, r"\$global:LASTEXITCODE = 0",
         "CLI runtime tests do not leak expected negative-case exit codes to PowerShell")
     if re.search(r"& \$resolvedCli import", cli_runtime_tests):
