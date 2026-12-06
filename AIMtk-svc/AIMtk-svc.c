@@ -688,7 +688,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	}
 	{
 		DWORD wait_result;
-		DWORD wait_ms = mode == SYNC_MODE_PERIODIC ? 5000 : (mode == SYNC_MODE_SLEEP ? 0 : 60000);
+		DWORD wait_ms = (mode == SYNC_MODE_PERIODIC || mode == SYNC_MODE_SHUTDOWN) ? 5000 : (mode == SYNC_MODE_SLEEP ? 0 : 60000);
 		ULONGLONG wait_deadline = GetTickCount64() + 60ULL * 60 * 1000;
 		do {
 			wait_result = WaitForSingleObject(mutex, wait_ms);
@@ -700,6 +700,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 				
 				return overall_error;
 			}
+			if (mode == SYNC_MODE_SHUTDOWN) service_update_stop_progress();
 		} while (GetTickCount64() < wait_deadline);
 		if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
 			CloseHandle(mutex);
