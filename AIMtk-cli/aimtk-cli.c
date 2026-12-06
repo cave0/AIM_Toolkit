@@ -1423,7 +1423,10 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
     else wbuf_text(&output, L"null");
     wbuf_text(&output, L"\n}\n");
 
-    if (compact) wbuf_compact_json(&output);
+    if (compact) {
+        wbuf_compact_json(&output);
+        wbuf_char(&output, L'\n');
+    }
     if (output.failed || !output.data) {
         fwprintf(stderr, L"Out of memory while building telemetry JSON.\n");
         free(output.data);
@@ -1560,6 +1563,7 @@ static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error, WCHA
     wbuf_number(&output, error);
     wbuf_text(&output, L"\n}\n");
     wbuf_compact_json(&output);
+    wbuf_char(&output, L'\n');
     if (output.failed || !output.data) {
         free(output.data);
         fwprintf(stderr, L"Out of memory while building unavailable status JSON.\n");
