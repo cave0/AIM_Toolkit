@@ -129,24 +129,57 @@ static void load_lang()
 	DWORD dw;
 	int i;
 
-	if ((h = CreateFile(L"lang.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) {
+	ZeroMemory(t, sizeof(t));
+	h = CreateFile(L"lang.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		NULL, OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE) {
 		MessageBoxA(NULL, "Warning: cannot find lang.txt.", "AIM Toolkit", MB_ICONERROR);
 		return;
 	}
-	GetFileSizeEx(h, &size);
-	if (size.QuadPart > 1 << 17) {
+
+	if (!GetFileSizeEx(h, &size) || size.QuadPart < sizeof(WCHAR) ||
+		size.QuadPart > (1 << 17) || size.QuadPart % sizeof(WCHAR)) {
 		CloseHandle(h);
 		return;
 	}
-	buf = VirtualAlloc(NULL, size.QuadPart + sizeof(WCHAR), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-	ReadFile(h, buf, size.LowPart, &dw, NULL);
+
+	buf = VirtualAlloc(NULL, (SIZE_T)size.QuadPart + sizeof(WCHAR),
+		MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	if (!buf) {
+		CloseHandle(h);
+		return;
+	}
+
+	if (!ReadFile(h, buf, (DWORD)size.QuadPart, &dw, NULL) ||
+		dw != (DWORD)size.QuadPart) {
+		CloseHandle(h);
+		VirtualFree(buf, 0, MEM_RELEASE);
+		return;
+	}
 	CloseHandle(h);
-	if (!(current_str = wcsstr(buf, L"[RamDiskUI]"))) return;
-	wcstok(current_str, L"\r\n", &context);
-	for (i = 0; i < NB_TXT; i++)
+	buf[dw / sizeof(WCHAR)] = 0;
+
+	current_str = wcsstr(buf, L"[RamDiskUI]");
+	if (!current_str) {
+		VirtualFree(buf, 0, MEM_RELEASE);
+		return;
+	}
+
+	context = NULL;
+	if (!wcstok(current_str, L"\r\n", &context)) {
+		VirtualFree(buf, 0, MEM_RELEASE);
+		return;
+	}
+	for (i = 0; i < NB_TXT; i++) {
 		t[i] = wcstok(NULL, L"\r\n", &context);
-	size.LowPart /= sizeof(WCHAR);
-	for (i = 0; i < size.LowPart; i++)
+		if (!t[i]) {
+			ZeroMemory(t, sizeof(t));
+			VirtualFree(buf, 0, MEM_RELEASE);
+			return;
+		}
+	}
+
+	for (i = 0; i < (int)(dw / sizeof(WCHAR)); i++)
 		if (buf[i] == '#') buf[i] = '\n';
 }
 
@@ -1955,7 +1988,7 @@ static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check2)
 					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP1_6];
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check3 || ((NMHDR*)lParam)->idFrom == ID_CHECK3)
-					((NMTTDISPINFO*)lParam)->lpszText = L"Creates every configured relative path when the RAM disk mounts.";
+					((NMTTDISPINFO*)lParam)->lpszText = L"Creates each configured relative path after formatting a memory-backed RAM disk. Image files are not affected.";
 			}
 
 			if (((NMHDR*)lParam)->code == PSN_APPLY) {

@@ -24,7 +24,7 @@ BEGIN
 	LTEXT "File System:", ID_TEXT5, 49, 108, 70, 9
 	COMBOBOX ID_COMBO2, 119, 106, 36, 24, CBS_DROPDOWNLIST | WS_TABSTOP
 	AUTOCHECKBOX "Launch at Windows Startup", ID_CHECK2, 49, 133, 150, 15
-	AUTOCHECKBOX "Create TEMP/cache folders", ID_CHECK3, 49, 154, 190, 15
+	AUTOCHECKBOX "Create startup folders", ID_CHECK3, 49, 154, 190, 15
 	PUSHBUTTON "Configure folders...", ID_PBUTTON6, 49, 171, 98, 13
 	PUSHBUTTON "Set TEMP Variables...", ID_PBUTTON4, 151, 171, 88, 13
 END
@@ -222,8 +222,8 @@ AUTO_FOLDERS_DLG DIALOGEX 0, 0, 300, 250
     CAPTION "Startup folders"
     FONT 9, "MS Shell Dlg"
 BEGIN
-    LTEXT "One relative folder path per line. Paths are created on the RAM disk at mount/startup.", -1, 8, 8, 284, 22
-    EDITTEXT ID_EDIT7, 8, 34, 284, 184, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL | ES_NOHIDESEL
+    LTEXT "One relative folder path per line, relative to the RAM-disk root. Leave blank to create none. Absolute paths and '..' components are rejected. Folders are created after formatting a memory-backed RAM disk. Maximum list length: 8,191 characters.", -1, 8, 8, 284, 40
+    EDITTEXT ID_EDIT7, 8, 52, 284, 166, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL | ES_NOHIDESEL
     DEFPUSHBUTTON "OK", IDOK, 190, 226, 50, 16
     PUSHBUTTON "Cancel", IDCANCEL, 244, 226, 48, 16
 END

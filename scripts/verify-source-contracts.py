@@ -502,6 +502,18 @@ def main() -> int:
     require(ui, r"if \(!mount_file && temp_folder && !create_ramdisk_standard_folders\(path_vol, auto_folders\)\)", "interactive in-memory RAM-disk creation applies the configured folder list")
     require(ui, r"if \(reg_temp_folder && !create_ramdisk_standard_folders\(path_vol, reg_auto_folders\)\)", "Windows startup creates each configured profile folder")
     require(ui, r"Create startup folders", "folder option label describes startup folder creation")
+    require(ui_resources, r'AUTOCHECKBOX "Create startup folders", ID_CHECK3', "resource fallback label matches the configurable startup-folder option")
+    require(ui_resources, r"One relative folder path per line, relative to the RAM-disk root\. Leave blank to create none\.[\s\S]*?Absolute paths and '\.\.' components are rejected[\s\S]*?Maximum list length: 8,191 characters", "folder editor explains relative paths, empty-list behavior, validation, and list limit")
+    require(ui, r"Creates each configured relative path after formatting a memory-backed RAM disk\. Image files are not affected\.", "folder tooltip explains the actual memory-backed creation scope")
+    lang_loader = re.search(r"static void load_lang\(\)\s*\{[\s\S]*?\n\}", ui, re.DOTALL)
+    if lang_loader is None:
+        raise AssertionError("language file loader not found")
+    require(lang_loader.group(0), r"!GetFileSizeEx\(h, &size\)[\s\S]*?size\.QuadPart % sizeof\(WCHAR\)", "language loader validates file size and WCHAR alignment")
+    require(lang_loader.group(0), r"if \(!buf\)[\s\S]*?CloseHandle\(h\)", "language loader handles allocation failure")
+    require(lang_loader.group(0), r"!ReadFile\(h, buf,[\s\S]*?dw != \(DWORD\)size\.QuadPart", "language loader rejects failed or partial reads")
+    require(lang_loader.group(0), r"buf\[dw / sizeof\(WCHAR\)\] = 0", "language loader terminates the bounded input buffer")
+    require(lang_loader.group(0), r"if \(!t\[i\]\)[\s\S]*?ZeroMemory\(t, sizeof\(t\)\)", "language loader accepts only complete translation tables")
+    require(lang_loader.group(0), r"VirtualFree\(buf, 0, MEM_RELEASE\)", "language loader releases buffers on invalid input")
     auto_folder_reader = re.search(r"static BOOL read_auto_folder_setting\(.*?\n\}", ui, re.DOTALL)
     if auto_folder_reader is None:
         raise AssertionError("AutoFolders registry reader not found")
