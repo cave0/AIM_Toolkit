@@ -516,7 +516,7 @@ def main() -> int:
     require(lang_loader.group(0), r"if \(!t\[i\]\)[\s\S]*?ZeroMemory\(t, sizeof\(t\)\)[\s\S]*?VirtualFree\(buf, 0, MEM_RELEASE\)[\s\S]*?return FALSE", "language loader accepts only complete translation tables")
     require(lang_loader.group(0), r"VirtualFree\(buf, 0, MEM_RELEASE\)", "language loader releases buffers on invalid input")
     require(lang_loader.group(0), r"t\[\] points into buf[\s\S]*?return TRUE", "language loader retains the successful translation buffer")
-    require(ui, r"if \(!load_lang\(\)\)\s*\{\s*MessageBoxA\(NULL, \"Cannot load a complete translation table from lang\\.txt\\.[^\"]*\", \"AIM Toolkit\", MB_ICONERROR\);\s*return 1;\s*\}", "UI startup stops before using missing or incomplete translations")
+    require(ui, r"if \(!load_lang\(\)\)\s*\{\s*MessageBoxA\(NULL, \"Cannot load a complete translation table from lang[.]txt[.][^\"]*\", \"AIM Toolkit\", MB_ICONERROR\);\s*return 1;\s*\}", "UI startup stops before using missing or incomplete translations")
     auto_folder_reader = re.search(r"static BOOL read_auto_folder_setting\(.*?\n\}", ui, re.DOTALL)
     if auto_folder_reader is None:
         raise AssertionError("AutoFolders registry reader not found")
