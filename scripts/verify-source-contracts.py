@@ -72,6 +72,8 @@ def main() -> int:
     require(cli, r'#define AIMTK_REG_PATH L"SOFTWARE\\\\AIM-tk"', "CLI targets only the AIM configuration registry key")
     require(cli, r"static const FIELD_DEF g_fields\[\]", "CLI uses a fixed registry-field allowlist")
     require(cli, r"#define MAX_JSON_BYTES \(1024UL \* 1024UL\)", "CLI bounds JSON input size")
+    require(cli, r"#define MAX_JSON_DEPTH 64", "CLI bounds JSON nesting depth")
+    require(cli, r"!profile->count", "CLI rejects empty profile entries")
     require(cli, r'JSON_FORMAT L"AIMToolkitConfig"', "CLI identifies a versioned JSON format")
     require(cli, r"object_has_only", "CLI rejects unrecognized schema properties")
     require(cli, r"Duplicate profile slot", "CLI rejects duplicate profile slots")
