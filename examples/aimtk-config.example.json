@@ -10,7 +10,8 @@
     "Label": "RamDisk",
     "SectorSize": 512,
     "Awealloc": 0,
-    "NumaNode": 4294967295
+    "NumaNode": 4294967295,
+    "AutoFolders": "Temp\\\\User\r\nTemp\\\\System\r\nAppDataLocal_Redirects\\\\Microsoft\\\\EdgeCache\r\nAppDataLocal_Redirects\\\\Thinstall\r\nAppDataLocal_Redirects\\\\CrashDumps\r\nAppDataLocal_Redirects\\\\DjVuImager\r\nAppDataLocal_Redirects\\\\Lege\\\\djvu_temp\r\nAppDataLocal_Redirects\\\\EBWebView\\\\Crashpad\r\nGBE\\\\backup\r\nGBE\\\\output\r\nAppDataLocal_Redirects\\\\.Icecream Ebook Reader\\\\Bookshelf\r\nAppDataLocal_Redirects\\\\.Icecream Ebook Reader\\\\Import"
   },
   "profiles": [
     {
@@ -23,7 +24,8 @@
         "Label": "RamDisk",
         "SectorSize": 512,
         "Awealloc": 0,
-        "NumaNode": 4294967295
+        "NumaNode": 4294967295,
+        "AutoFolders": "Temp\\\\User\r\nTemp\\\\System\r\nAppDataLocal_Redirects\\\\Microsoft\\\\EdgeCache\r\nAppDataLocal_Redirects\\\\Thinstall\r\nAppDataLocal_Redirects\\\\CrashDumps\r\nAppDataLocal_Redirects\\\\DjVuImager\r\nAppDataLocal_Redirects\\\\Lege\\\\djvu_temp\r\nAppDataLocal_Redirects\\\\EBWebView\\\\Crashpad\r\nGBE\\\\backup\r\nGBE\\\\output\r\nAppDataLocal_Redirects\\\\.Icecream Ebook Reader\\\\Bookshelf\r\nAppDataLocal_Redirects\\\\.Icecream Ebook Reader\\\\Import"
       }
     },
     {
