@@ -105,7 +105,7 @@ def main() -> int:
         raise AssertionError("aimtk-cli.exe must precede config.exe so uninstall does not delete the running installer")
 
     require(cli, r"RegQueryValueExW", "CLI snapshots existing registry values before import")
-    require(cli, r"old_size > MAX_STRING_CHARS \\* sizeof\\(WCHAR\\)", "CLI bounds memory use when backing up existing registry values")
+    require(cli, r"old_size > MAX_STRING_CHARS \* sizeof\(WCHAR\)", "CLI bounds memory use when backing up existing registry values")
     require(cli, r"rolling back earlier writes", "CLI attempts rollback when a registry write fails")
     require(cli, r"RegDeleteValueW", "CLI rollback removes values that did not previously exist")
     require(cli, r"Unspecified settings and profiles are retained", "CLI import is a non-destructive merge")
