@@ -462,7 +462,8 @@ def main() -> int:
                           r"AppDataLocal_Redirects\Microsoft\EdgeCache",
                           r"AppDataLocal_Redirects\Thinstall",
                           r"AppDataLocal_Redirects\CrashDumps"):
-        require(standard_folders.group(1), re.escape(f'L"{relative_path}"'),
+        c_string_value = relative_path.replace("\\", "\\\\")
+        require(standard_folders.group(1), re.escape(f'L"{c_string_value}"'),
                 f"standard RAM-disk folders include {relative_path}")
     require(ui, r"if \(!mount_file && temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "interactive in-memory RAM-disk creation applies the standard folder option")
     require(service, r"if \(reg_temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "Windows startup creates the standard folders for enabled in-memory profiles")
