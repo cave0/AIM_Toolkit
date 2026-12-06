@@ -466,7 +466,7 @@ def main() -> int:
         require(standard_folders.group(1), re.escape(f'L"{c_string_value}"'),
                 f"standard RAM-disk folders include {relative_path}")
     require(ui, r"if \(!mount_file && temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "interactive in-memory RAM-disk creation applies the standard folder option")
-    require(service, r"if \(reg_temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "Windows startup creates the standard folders for enabled in-memory profiles")
+    require(ui, r"if \(reg_temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "Windows startup creates the standard folders for enabled in-memory profiles")
     require(ui, r"Create TEMP/cache folders", "TEMP option label advertises standard cache-folder creation")
     require(ui, r"Allocation unit size:", "format-size control uses the Windows allocation-unit terminology")
     require(ui, r"static DWORD cluster = 0, quick_format = TRUE", "new profiles default to quick format for newly created RAM disks")
