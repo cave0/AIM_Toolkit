@@ -238,7 +238,7 @@ static BOOL create_ramdisk_standard_folders(LPCWSTR volume_root, LPCWSTR folder_
     }
     while (*cursor) {
         const WCHAR *line_start = cursor;
-        SIZE_T line_length;
+        SIZE_T line_length, j;
         WCHAR relative_path[MAX_PATH];
         while (*cursor && *cursor != L'\r' && *cursor != L'\n') ++cursor;
         line_length = (SIZE_T)(cursor - line_start);
@@ -247,6 +247,8 @@ static BOOL create_ramdisk_standard_folders(LPCWSTR volume_root, LPCWSTR folder_
         if (line_length) {
             CopyMemory(relative_path, line_start, line_length * sizeof(WCHAR));
             relative_path[line_length] = 0;
+            for (j = 0; j < line_length; ++j)
+                if (relative_path[j] == L'/') relative_path[j] = L'\\';
             if (!create_ramdisk_subdirectory(volume_root, relative_path)) return FALSE;
         }
         if (*cursor == L'\r') { ++cursor; if (*cursor == L'\n') ++cursor; }
