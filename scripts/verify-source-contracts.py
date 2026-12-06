@@ -420,7 +420,7 @@ def main() -> int:
     require(save_worker.group(0), r"stop:[\s\S]*?return overall_error", "sync operation returns its error to the shutdown wrapper")
     if "if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);" in save_worker.group(0):
         raise AssertionError("save_ramdisk must not wake SvcMain before its shutdown result is published")
-    require(service_main_source, r"if \(wait_result == WAIT_OBJECT_0 && !startup_error,[\s\S]*?shutdown_started[\s\S]*?shutdown_sync_exit_code", "service propagates shutdown sync errors after the shutdown completion signal")
+    require(service_main_source, r"if \(wait_result == WAIT_OBJECT_0 && !startup_error &&[\s\S]*?shutdown_started[\s\S]*?shutdown_sync_exit_code", "service propagates shutdown sync errors after the shutdown completion signal")
     sleep_worker = re.search(r"static DWORD WINAPI sleep_sync_thread\(.*?\n\}", service, re.DOTALL)
     periodic_worker = re.search(r"static DWORD WINAPI periodic_sync_thread\(.*?\n\}", service, re.DOTALL)
     if sleep_worker is None or periodic_worker is None:
