@@ -18,6 +18,7 @@
 #include "..\inc\aimtk.h"
 #include "..\inc\telemetry.h"
 #include "..\inc\numa.h"
+#include "..\inc\folders.h"
 
 static HANDLE (WINAPI *ImScsiOpenDeviceByMountPoint)(LPCWSTR, DWORD);
 static BOOL (WINAPI *ImScsiGetDeviceNumbersForVolumeEx)(HANDLE, PDEVICE_NUMBER, LPBYTE, DWORD, LPDWORD);
@@ -65,12 +66,13 @@ static WCHAR *filesystem_list[] = {L"NTFS", L"FAT", L"FAT32", L"exFAT"};
 static char *compress_list[] = {"", "/c "};
 static char *cluster_list[] = {"", "/a:512", "/a:1024", "/a:2048", "/a:4096", "/a:8192", "/a:16k", "/a:32k", "/a:64k"};
 static char *quickf_list[] = {"", "/q "};
-static WCHAR *param_list[] = {L"DriveSize", L"Unit", L"Dynamic", L"FileSystem", L"TempFolder", L"Cluster", L"Label", L"QuickFormat", L"Awealloc", L"Removable", L"SectorSize",
+static WCHAR *param_list[] = {L"DriveSize", L"Unit", L"Dynamic", L"FileSystem", L"TempFolder", L"AutoFolders", L"Cluster", L"Label", L"QuickFormat", L"Awealloc", L"Removable", L"SectorSize",
 							  L"DynMethod", L"CleanRatio", L"CleanTimer", L"MaxActivity", L"BlockSize", L"NumaNode", L"RDMountPoint", L"RunObject", L"ImageFile"};
 static WCHAR *param_list_sync[] = {L"ImageFile", L"SyncFlags", L"SyncExcluded", L"RDMountPoint", L"VolumeID", L"SyncInterval"};
 static WCHAR *param_list_sync_status[] = {L"SyncStatus", L"SyncInterrupted", L"SyncLastAttempt", L"SyncLastDurationMs", L"SyncFilesCopied", L"SyncBytesCopied", L"SyncFilesDeleted", L"SyncErrorCount", L"SyncLastError", L"SyncLastSuccess"};
 static FS_DATA fsys = {};
 static DWORD drive_size = 64, unit = 1, dynamic = FALSE, wanted_drive = 'R', win_boot = TRUE, temp_folder = TRUE;
+static WCHAR auto_folders[AIMTK_AUTO_FOLDER_LIST_MAX_CHARS] = AIMTK_DEFAULT_AUTO_FOLDER_LIST;
 static DWORD cluster = 0, quick_format = TRUE, awealloc = FALSE, rem = FALSE, sector_size = 512, use_mount_point = 0, mount_current = FALSE, sync_flags = 0x6, volume_id;
 static DWORD sync_interval = 0;
 static DWORD dyn_method = 0, clean_ratio = 10, clean_timer = 10, max_activity = 10, block_size = 20, numa_node = AIMTK_NUMA_NODE_DEFAULT;
@@ -226,24 +228,31 @@ static BOOL create_ramdisk_subdirectory(LPCWSTR volume_root, LPCWSTR relative_pa
 	return create_directory_component(path);
 }
 
-static BOOL create_ramdisk_standard_folders(LPCWSTR volume_root)
+static BOOL create_ramdisk_standard_folders(LPCWSTR volume_root, LPCWSTR folder_list)
 {
-	static LPCWSTR directories[] = {
-		L"Temp",
-		L"Temp\\User",
-		L"Temp\\System",
-		L"AppDataLocal_Redirects",
-		L"AppDataLocal_Redirects\\Microsoft",
-		L"AppDataLocal_Redirects\\Microsoft\\EdgeCache",
-		L"AppDataLocal_Redirects\\Thinstall",
-		L"AppDataLocal_Redirects\\CrashDumps"
-	};
-	SIZE_T i;
-
-	for (i = 0; i < _countof(directories); i++)
-		if (!create_ramdisk_subdirectory(volume_root, directories[i]))
-			return FALSE;
-	return TRUE;
+    const WCHAR *cursor = folder_list;
+    DWORD bad_line = 0;
+    if (!AIMTKValidateAutoFolderList(folder_list, AIMTK_AUTO_FOLDER_LIST_MAX_CHARS, &bad_line)) {
+        SetLastError(ERROR_INVALID_NAME);
+        return FALSE;
+    }
+    while (*cursor) {
+        const WCHAR *line_start = cursor;
+        SIZE_T line_length;
+        WCHAR relative_path[MAX_PATH];
+        while (*cursor && *cursor != L'\r' && *cursor != L'\n') ++cursor;
+        line_length = (SIZE_T)(cursor - line_start);
+        while (line_length && (*line_start == L' ' || *line_start == L'\t')) { ++line_start; --line_length; }
+        while (line_length && (line_start[line_length-1] == L' ' || line_start[line_length-1] == L'\t')) --line_length;
+        if (line_length) {
+            CopyMemory(relative_path, line_start, line_length * sizeof(WCHAR));
+            relative_path[line_length] = 0;
+            if (!create_ramdisk_subdirectory(volume_root, relative_path)) return FALSE;
+        }
+        if (*cursor == L'\r') { ++cursor; if (*cursor == L'\n') ++cursor; }
+        else if (*cursor == L'\n') ++cursor;
+    }
+    return TRUE;
 }
 
 static unsigned int crc32(void *message, int size) {
@@ -1630,7 +1639,7 @@ format:
 
 	/* Create the optional standard TEMP and application-cache tree on a
 	   freshly formatted, memory-backed RAM disk. */
-	if (!mount_file && temp_folder && !create_ramdisk_standard_folders(path_vol)) {
+	if (!mount_file && temp_folder && !create_ramdisk_standard_folders(path_vol, reg_auto_folders)) {
 		DWORD error = GetLastError();
 		_snwprintf(cmd_line, _countof(cmd_line) - 1,
 			L"Could not create the standard RAM-disk folders (Windows error %lu).", error);
@@ -1703,6 +1712,7 @@ format:
 	reg_set_dword(L"FileSystem", (DWORD*)&fsys);
 	reg_set_dword(L"WinBoot", &win_boot);
 	reg_set_dword(L"TempFolder", &temp_folder);
+    RegSetValueExW(registry_key, L"AutoFolders", 0, REG_SZ, (const BYTE*)auto_folders, (DWORD)((wcslen(auto_folders)+1)*sizeof(WCHAR)));
 	reg_set_dword(L"Cluster", &cluster);
 	RegSetValueEx(registry_key, L"Label", 0, REG_SZ, (void*)&label, (wcslen(label) + 1) * sizeof(WCHAR));
 	reg_set_dword(L"QuickFormat", &quick_format);
@@ -2407,6 +2417,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 	DWORD reg_drive_size, reg_unit, reg_dynamic, reg_wanted_drive, reg_temp_folder, reg_cluster, reg_quick_format, reg_awealloc, reg_rem, reg_sector_size;
 	DWORD reg_dyn_method, reg_clean_ratio, reg_clean_timer, reg_max_activity, reg_block_size, reg_numa_node;
 	WCHAR reg_label[33], reg_mount_point[MAX_PATH], reg_image_file[MAX_PATH + 1], reg_run_object[MAX_PATH];
+    WCHAR reg_auto_folders[AIMTK_AUTO_FOLDER_LIST_MAX_CHARS];
 	WCHAR *current_MP, *key_name_ptr;
 	BOOL reg_mount_file, reg_mount_dir, trim_ok;
 	HANDLE h, h_ffv, h_vol;
@@ -2471,6 +2482,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		reg_max_activity = 10;
 		reg_block_size = 20;
 		reg_numa_node = AIMTK_NUMA_NODE_DEFAULT;
+		wcscpy(reg_auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
 		reg_mount_point[0] = 0;
 		reg_image_file[0] = 0;
 		reg_run_object[0] = 0;
@@ -2485,6 +2497,14 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 				param_reg_query_dword(L"Dynamic", &reg_dynamic);
 				param_reg_query_dword(L"FileSystem", (DWORD*)&reg_fsys);
 				param_reg_query_dword(L"TempFolder", &reg_temp_folder);
+                wcscpy(&key_name[2], L"AutoFolders");
+                data_size = sizeof reg_auto_folders;
+                if (RegQueryValueExW(registry_key, key_name, NULL, NULL, (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS) {
+                    data_size = sizeof reg_auto_folders;
+                    if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, NULL, (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS)
+                        wcscpy(reg_auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
+                }
+                reg_auto_folders[_countof(reg_auto_folders)-1] = 0;
 				param_reg_query_dword(L"Cluster", &reg_cluster);
 				wcscpy(&key_name[2], L"Label");
 				data_size = sizeof reg_label;
@@ -2517,6 +2537,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 				reg_wanted_drive = wanted_drive;
 				reg_fsys.l = fsys.l;
 				reg_temp_folder = temp_folder;
+                wcscpy(reg_auto_folders, auto_folders);
 				reg_cluster = cluster;
 				wcscpy(reg_label, label);
 				reg_quick_format = quick_format;
@@ -2661,7 +2682,7 @@ svc_format:
 				goto data_ok;
 			}
 
-			if (reg_temp_folder && !create_ramdisk_standard_folders(path_vol)) {
+			if (reg_temp_folder && !create_ramdisk_standard_folders(path_vol, auto_folders)) {
 				disp_message(L"AIMtkRD: cannot create standard TEMP/cache folders on %s",
 					current_MP);
 				continue;
@@ -2729,6 +2750,7 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 
 	// load default values
 	wcscpy(label, L"RamDisk");
+    wcscpy(auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
 	wcscpy(sync_excluded, L"Temp\r\nSystem Volume Information");
 
 	// get registry values
@@ -2741,6 +2763,7 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 	reg_query_dword(L"FileSystem", (DWORD*)&fsys);
 	if (reg_query_dword(L"WinBoot", &win_boot) == ERROR_SUCCESS) mount_current = win_boot;
 	reg_query_dword(L"TempFolder", &temp_folder);
+    { DWORD folder_bytes = sizeof auto_folders; if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, NULL, (BYTE*)auto_folders, &folder_bytes) != ERROR_SUCCESS) wcscpy(auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST); auto_folders[_countof(auto_folders)-1] = 0; }
 	reg_query_dword(L"Cluster", &cluster);
 	data_size = sizeof label;
 	RegQueryValueEx(registry_key, L"Label", NULL, NULL, (void*)&label, &data_size);
