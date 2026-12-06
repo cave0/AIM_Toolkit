@@ -152,21 +152,25 @@ static BOOL lifetime_stats_init(void)
     return TRUE;
 }
 
-static void lifetime_set_value(LPCWSTR name, ULONGLONG value)
+static BOOL lifetime_set_value(LPCWSTR name, ULONGLONG value)
 {
-    if (lifetime_stats_key)
-        RegSetValueExW(lifetime_stats_key, name, 0, REG_QWORD, (const BYTE*)&value, sizeof value);
+    return lifetime_stats_key && RegSetValueExW(lifetime_stats_key, name, 0,
+        REG_QWORD, (const BYTE*)&value, sizeof value) == ERROR_SUCCESS;
 }
 
-static void lifetime_stats_save(ULONGLONG read_total, ULONGLONG write_total,
+static BOOL lifetime_stats_save(ULONGLONG read_total, ULONGLONG write_total,
     ULONGLONG peak_bytes, ULONGLONG max_read_rate, ULONGLONG max_write_rate)
 {
-    if (!lifetime_stats_available) return;
-    lifetime_set_value(L"ReadBytes", read_total);
-    lifetime_set_value(L"WriteBytes", write_total);
-    lifetime_set_value(L"PeakBackingBytes", peak_bytes);
-    lifetime_set_value(L"MaxReadBytesPerSec", max_read_rate);
-    lifetime_set_value(L"MaxWriteBytesPerSec", max_write_rate);
+    if (!lifetime_stats_available) return FALSE;
+    if (!lifetime_set_value(L"ReadBytes", read_total) ||
+        !lifetime_set_value(L"WriteBytes", write_total) ||
+        !lifetime_set_value(L"PeakBackingBytes", peak_bytes) ||
+        !lifetime_set_value(L"MaxReadBytesPerSec", max_read_rate) ||
+        !lifetime_set_value(L"MaxWriteBytesPerSec", max_write_rate)) {
+        lifetime_stats_available = FALSE;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 static void telemetry_add_io(BOOL is_write, DWORD size)
