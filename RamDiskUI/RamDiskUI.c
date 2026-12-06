@@ -2662,8 +2662,8 @@ svc_format:
 			}
 
 			if (reg_temp_folder && !create_ramdisk_standard_folders(path_vol)) {
-				disp_message(L"AIMtkRD: cannot create standard TEMP/cache folders (%s)",
-					current_MP, MB_OK | MB_ICONERROR);
+				disp_message(L"AIMtkRD: cannot create standard TEMP/cache folders on %s",
+					current_MP);
 				continue;
 			}
 
