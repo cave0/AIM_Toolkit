@@ -1181,7 +1181,7 @@ static BOOL list_config(void)
                 label ? L" — " : L"", label ? label : L"", profile->count);
         else
             wprintf(L"  [%lc] drive-letter profile%ls%ls; configured size %lu %ls (%lu setting(s))\n",
-                profile->slot, label ? L" — " : "", label ? label : L"", size,
+                profile->slot, label ? L" — " : L"", label ? label : L"", size,
                 unit == 0 ? L"KB" : unit == 1 ? L"MB" : L"GB", profile->count);
     }
     free(config);
