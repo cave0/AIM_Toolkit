@@ -2457,7 +2457,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 {
 	WCHAR cmd_line[2 * MAX_PATH + 400];
 	WCHAR drive[4];
-	DWORD exit_code, id, attrib, data_size;
+	DWORD exit_code, id, attrib, data_size, reg_auto_folders_type;
 	FS_DATA reg_fsys;
 	DWORD reg_drive_size, reg_unit, reg_dynamic, reg_wanted_drive, reg_temp_folder, reg_cluster, reg_quick_format, reg_awealloc, reg_rem, reg_sector_size;
 	DWORD reg_dyn_method, reg_clean_ratio, reg_clean_timer, reg_max_activity, reg_block_size, reg_numa_node;
@@ -2544,9 +2544,15 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 				param_reg_query_dword(L"TempFolder", &reg_temp_folder);
                 wcscpy(&key_name[2], L"AutoFolders");
                 data_size = sizeof reg_auto_folders;
-                if (RegQueryValueExW(registry_key, key_name, NULL, NULL, (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS) {
+                if (RegQueryValueExW(registry_key, key_name, NULL, &reg_auto_folders_type,
+                        (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS ||
+                    reg_auto_folders_type != REG_SZ || data_size < sizeof(WCHAR) ||
+                    data_size > sizeof reg_auto_folders || data_size % sizeof(WCHAR)) {
                     data_size = sizeof reg_auto_folders;
-                    if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, NULL, (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS)
+                    if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, &reg_auto_folders_type,
+                            (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS ||
+                        reg_auto_folders_type != REG_SZ || data_size < sizeof(WCHAR) ||
+                        data_size > sizeof reg_auto_folders || data_size % sizeof(WCHAR))
                         wcscpy(reg_auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
                 }
                 reg_auto_folders[_countof(reg_auto_folders)-1] = 0;
@@ -2808,7 +2814,7 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 	reg_query_dword(L"FileSystem", (DWORD*)&fsys);
 	if (reg_query_dword(L"WinBoot", &win_boot) == ERROR_SUCCESS) mount_current = win_boot;
 	reg_query_dword(L"TempFolder", &temp_folder);
-    { DWORD folder_bytes = sizeof auto_folders; if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, NULL, (BYTE*)auto_folders, &folder_bytes) != ERROR_SUCCESS) wcscpy(auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST); auto_folders[_countof(auto_folders)-1] = 0; }
+    { DWORD folder_bytes = sizeof auto_folders, folder_type = 0; if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, &folder_type, (BYTE*)auto_folders, &folder_bytes) != ERROR_SUCCESS || folder_type != REG_SZ || folder_bytes < sizeof(WCHAR) || folder_bytes > sizeof auto_folders || folder_bytes % sizeof(WCHAR)) wcscpy(auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST); auto_folders[_countof(auto_folders)-1] = 0; }
 	reg_query_dword(L"Cluster", &cluster);
 	data_size = sizeof label;
 	RegQueryValueEx(registry_key, L"Label", NULL, NULL, (void*)&label, &data_size);
