@@ -104,6 +104,8 @@ def main() -> int:
         "CLI atomically replaces an existing export while retaining its security descriptor")
     require(cli, r"MoveFileExW\(temporary_path,\s*path,\s*MOVEFILE_WRITE_THROUGH\)",
         "CLI installs a new export with write-through rename")
+    require(cli, r"if \(!last_separator && path\[0\] && path\[1\] == L':'\)",
+        "CLI keeps drive-relative export temporary files on the target drive")
     if "CreateProcess" in cli or "ShellExecute" in cli:
         raise AssertionError("CLI must not execute configured RunObject commands or launch processes")
     if cli_example.get("format") != "AIMToolkitConfig" or cli_example.get("version") != 1:
