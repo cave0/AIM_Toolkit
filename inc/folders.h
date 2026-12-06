@@ -31,8 +31,8 @@ static BOOL AIMTKFolderComponentIsReserved(LPCWSTR component, SIZE_T length)
              !_wcsnicmp(component, L"AUX", 3) ||
              !_wcsnicmp(component, L"NUL", 3))) ||
         (stem == 6 && !_wcsnicmp(component, L"CLOCK$", 6)) ||
-        (stem == 6 && (!_wcsnicmp(component, L"CONIN$", 6) ||
-                       !_wcsnicmp(component, L"CONOUT$", 6))) ||
+        ((stem == 6 && !_wcsnicmp(component, L"CONIN$", 6)) ||
+        (stem == 7 && !_wcsnicmp(component, L"CONOUT$", 7))) ||
         (stem == 4 &&
             ((!_wcsnicmp(component, L"COM", 3) ||
               !_wcsnicmp(component, L"LPT", 3)) &&
@@ -108,12 +108,12 @@ static BOOL AIMTKValidateAutoFolderList(LPCWSTR folder_list, DWORD max_chars,
             ++cursor;
 
         line_length = (SIZE_T)(cursor - line_start);
-        while (line_length && (*line_start == L' ' || *line_start == L'\\t')) {
+        while (line_length && (*line_start == L' ' || *line_start == L'\t')) {
             ++line_start;
             --line_length;
         }
         while (line_length &&
-            (line_start[line_length - 1] == L' ' || line_start[line_length - 1] == L'\\t'))
+            (line_start[line_length - 1] == L' ' || line_start[line_length - 1] == L'\t'))
             --line_length;
 
         if (line_length) {
