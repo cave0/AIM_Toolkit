@@ -124,6 +124,12 @@ def main() -> int:
         raise AssertionError("CLI telemetry status reader must not write to shared state")
     require(cli, r'_wcsicmp\(argv\[1\],\s*L"status"\)', "CLI exposes a status command")
     require(cli, r"status <mount-point> \[--json\]", "CLI documents the status command syntax")
+    json_writer = re.search(r"static BOOL write_status_json_stdout\(.*?\n\}", cli, re.DOTALL)
+    if json_writer is None:
+        raise AssertionError("CLI UTF-8 status JSON writer not found")
+    require(json_writer.group(0), r"WriteConsoleW", "CLI writes Unicode correctly to a console")
+    require(json_writer.group(0), r"WideCharToMultiByte\(CP_UTF8", "CLI writes UTF-8 when stdout is redirected")
+    require(json_writer.group(0), r"WriteFile\(output", "CLI writes redirected JSON bytes to stdout")
     for field in ("backingUtilizationPercent", "systemUsedPercent", "sessionReadBytes",
                   "sessionWriteBytes", "allocationFailures", "lifetimeStatsAvailable"):
         require(cli, rf'\\"{field}\\"', f"CLI JSON status includes {field}")
