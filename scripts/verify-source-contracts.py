@@ -175,9 +175,9 @@ def main() -> int:
     # The synchronization service stores either unprefixed values for WantedDrive
     # or <slot>_prefixed values for all other drive/folder profiles. The CLI must
     # mirror that mapping and query the registry without changing service state.
-    sync_writer = re.search(r"static void set_disk_value\(.*?\n\}", service, re.DOTALL)
+    sync_writer = re.search(r"static void make_disk_value_name\(.*?\n\}", service, re.DOTALL)
     if sync_writer is None:
-        raise AssertionError("service synchronization registry writer not found")
+        raise AssertionError("service synchronization registry value-name helper not found")
     require(sync_writer.group(0), r"disk_key == wanted_drive", "service uses unprefixed synchronization values for WantedDrive")
     require(sync_writer.group(0), r"value_name\[0\] = disk_key", "service prefixes synchronization values for other profiles")
     require(service, r"static BOOL begin_disk_sync_status_update", "service opens a generation-marked synchronization status update")
