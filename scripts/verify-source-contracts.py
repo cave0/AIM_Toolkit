@@ -124,6 +124,7 @@ def main() -> int:
         raise AssertionError("CLI telemetry status reader must not write to shared state")
     require(cli, r'_wcsicmp\(argv\[1\],\s*L"status"\)', "CLI exposes a status command")
     require(cli, r"status <mount-point> \[--json\]", "CLI documents the status command syntax")
+    require(cli, r"if \(argc < 3\) \{ usage\(\); return 2; \}", "CLI validates status arguments before dereferencing argv[2]")
     require(cli, r"status --all \[--jsonl\]", "CLI documents all-profile status and JSON Lines syntax")
     profile_mount = re.search(r"static BOOL profile_mount_point\(.*?\n\}", cli, re.DOTALL)
     if profile_mount is None:
