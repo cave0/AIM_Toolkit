@@ -415,6 +415,8 @@ def main() -> int:
     save_worker = re.search(r"static DWORD __stdcall save_ramdisk\(.*?\n\}", service, re.DOTALL)
     if shutdown_worker is None or shutdown_handler is None or save_worker is None:
         raise AssertionError("shutdown sync worker or handler not found")
+    require(service, r"#define SYNC_EXCLUDED_MAX_CHARS 500", "service uses the CLI-supported SyncExcluded character limit")
+    require(service, r"#define SYNC_EXCLUDED_MAX_ENTRIES \(SYNC_EXCLUDED_MAX_CHARS / 2 \+ 1\)", "service exclusion table accommodates the maximum number of one-character LF-delimited entries")
     excluded_reader = re.search(r"static BOOL load_sync_excluded_list\(.*?\n\}", service, re.DOTALL)
     excluded_parser = re.search(r"static BOOL parse_sync_excluded_list\(.*?\n\}", service, re.DOTALL)
     if excluded_reader is None or excluded_parser is None:
