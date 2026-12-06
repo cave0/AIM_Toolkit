@@ -120,6 +120,21 @@ typedef struct _WBUF {
     BOOL failed;
 } WBUF;
 
+typedef struct _SYNC_STATUS_SNAPSHOT {
+    BOOL available;
+    DWORD status;
+    DWORD interrupted;
+    DWORD last_error;
+    DWORD error_count;
+    ULONGLONG last_attempt;
+    ULONGLONG last_success;
+    ULONGLONG last_duration_ms;
+    ULONGLONG files_copied;
+    ULONGLONG bytes_copied;
+    ULONGLONG files_deleted;
+    DWORD windows_error;
+} SYNC_STATUS_SNAPSHOT;
+
 typedef struct _WRITE_ITEM {
     WCHAR name[96];
     DWORD type;
@@ -1223,6 +1238,120 @@ cleanup:
     return stable;
 }
 
+static int read_typed_registry_value(HKEY key, LPCWSTR value_name,
+    DWORD expected_type, void *value, DWORD expected_size, DWORD *error_out)
+{
+    DWORD type = 0;
+    DWORD size = expected_size;
+    LONG error;
+
+    error = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)value, &size);
+    if (error == ERROR_FILE_NOT_FOUND)
+        return 0;
+    if (error != ERROR_SUCCESS) {
+        if (error_out) *error_out = (DWORD)error;
+        return -1;
+    }
+    if (type != expected_type || size != expected_size) {
+        if (error_out) *error_out = ERROR_INVALID_DATA;
+        return -1;
+    }
+    return 1;
+}
+
+static BOOL make_sync_registry_value_name(WCHAR slot, WCHAR wanted_drive,
+    LPCWSTR suffix, LPWSTR value_name, size_t value_name_chars)
+{
+    size_t suffix_length;
+    if (!valid_slot(slot) || !suffix || !suffix[0] || !value_name ||
+        value_name_chars < 3)
+        return FALSE;
+
+    suffix_length = wcslen(suffix);
+    if (slot >= L'A' && slot <= L'Z' && slot == wanted_drive) {
+        if (suffix_length >= value_name_chars)
+            return FALSE;
+        CopyMemory(value_name, suffix, (suffix_length + 1) * sizeof(WCHAR));
+    } else {
+        if (suffix_length + 2 >= value_name_chars)
+            return FALSE;
+        value_name[0] = slot;
+        value_name[1] = L'_';
+        CopyMemory(value_name + 2, suffix, (suffix_length + 1) * sizeof(WCHAR));
+    }
+    return TRUE;
+}
+
+static int read_profile_sync_value(HKEY key, WCHAR slot, WCHAR wanted_drive,
+    LPCWSTR suffix, DWORD type, void *value, DWORD size, DWORD *error_out)
+{
+    WCHAR value_name[64];
+    if (!make_sync_registry_value_name(slot, wanted_drive, suffix,
+            value_name, _countof(value_name))) {
+        if (error_out) *error_out = ERROR_INVALID_PARAMETER;
+        return -1;
+    }
+    return read_typed_registry_value(key, value_name, type, value, size, error_out);
+}
+
+static BOOL read_sync_status_snapshot(HKEY key, WCHAR slot, WCHAR wanted_drive,
+    SYNC_STATUS_SNAPSHOT *snapshot)
+{
+    int result;
+    DWORD error = ERROR_SUCCESS;
+
+    if (!key || !snapshot)
+        return FALSE;
+    ZeroMemory(snapshot, sizeof(*snapshot));
+
+    result = read_profile_sync_value(key, slot, wanted_drive,
+        L"SyncStatus", REG_DWORD, &snapshot->status, sizeof(snapshot->status), &error);
+    if (result < 0)
+        goto failed;
+    if (result == 0)
+        return TRUE; /* No synchronization attempt has been recorded. */
+
+    snapshot->available = TRUE;
+#define READ_SYNC_FIELD(suffix, value_type, member) \
+    do { \
+        result = read_profile_sync_value(key, slot, wanted_drive, suffix, value_type, \
+            &snapshot->member, sizeof(snapshot->member), &error); \
+        if (result < 0) goto failed; \
+    } while (0)
+
+    READ_SYNC_FIELD(L"SyncInterrupted", REG_DWORD, interrupted);
+    READ_SYNC_FIELD(L"SyncLastError", REG_DWORD, last_error);
+    READ_SYNC_FIELD(L"SyncErrorCount", REG_DWORD, error_count);
+    READ_SYNC_FIELD(L"SyncLastAttempt", REG_QWORD, last_attempt);
+    READ_SYNC_FIELD(L"SyncLastSuccess", REG_QWORD, last_success);
+    READ_SYNC_FIELD(L"SyncLastDurationMs", REG_QWORD, last_duration_ms);
+    READ_SYNC_FIELD(L"SyncFilesCopied", REG_QWORD, files_copied);
+    READ_SYNC_FIELD(L"SyncBytesCopied", REG_QWORD, bytes_copied);
+    READ_SYNC_FIELD(L"SyncFilesDeleted", REG_QWORD, files_deleted);
+#undef READ_SYNC_FIELD
+
+    return TRUE;
+
+failed:
+    snapshot->available = FALSE;
+    snapshot->windows_error = error ? error : ERROR_INVALID_DATA;
+    return FALSE;
+}
+
+static WCHAR configured_wanted_drive(const CONFIG *config)
+{
+    DWORD i;
+    if (config) {
+        for (i = 0; i < config->default_count; ++i) {
+            const SETTING *setting = &config->defaults[i];
+            if (!_wcsicmp(setting->name, L"WantedDrive") &&
+                setting->number >= L'A' && setting->number <= L'Z')
+                return (WCHAR)setting->number;
+        }
+    }
+    return L'R'; /* Same fallback used by the synchronization service. */
+}
+
 static LPCWSTR telemetry_state_name(DWORD state)
 {
     switch (state) {
@@ -1271,6 +1400,129 @@ static void wbuf_percent(WBUF *buffer, ULONGLONG part, ULONGLONG total)
     _snwprintf(number, _countof(number) - 1, L"%.2f", percent);
     number[_countof(number) - 1] = 0;
     wbuf_text(buffer, number);
+}
+
+static BOOL format_filetime_utc(ULONGLONG filetime_value,
+    LPWSTR output, size_t output_chars)
+{
+    ULARGE_INTEGER value;
+    FILETIME filetime;
+    SYSTEMTIME system_time;
+
+    if (!filetime_value || !output || output_chars < 25)
+        return FALSE;
+    value.QuadPart = filetime_value;
+    filetime.dwLowDateTime = value.LowPart;
+    filetime.dwHighDateTime = value.HighPart;
+    if (!FileTimeToSystemTime(&filetime, &system_time))
+        return FALSE;
+
+    _snwprintf(output, output_chars - 1,
+        L"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",
+        (unsigned)system_time.wYear, (unsigned)system_time.wMonth,
+        (unsigned)system_time.wDay, (unsigned)system_time.wHour,
+        (unsigned)system_time.wMinute, (unsigned)system_time.wSecond,
+        (unsigned)system_time.wMilliseconds);
+    output[output_chars - 1] = 0;
+    return output[0] != 0;
+}
+
+static void wbuf_filetime_utc(WBUF *buffer, ULONGLONG filetime_value)
+{
+    WCHAR text[40];
+    if (!format_filetime_utc(filetime_value, text, _countof(text)))
+        wbuf_text(buffer, L"null");
+    else
+        wbuf_json_string(buffer, text);
+}
+
+static LPCWSTR sync_status_name(DWORD status)
+{
+    switch (status) {
+    case 1: return L"running";
+    case 2: return L"successful";
+    case 3: return L"failed";
+    default: return L"unknown";
+    }
+}
+
+static void wbuf_sync_status(WBUF *buffer, const SYNC_STATUS_SNAPSHOT *snapshot)
+{
+    BOOL available = snapshot && snapshot->available && !snapshot->windows_error;
+    wbuf_text(buffer, L",\n  \"synchronization\": {\n    \"available\": ");
+    wbuf_text(buffer, available ? L"true" : L"false");
+    wbuf_text(buffer, L",\n    \"windowsError\": ");
+    if (snapshot && snapshot->windows_error)
+        wbuf_number(buffer, snapshot->windows_error);
+    else
+        wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"status\": ");
+    if (available)
+        wbuf_json_string(buffer, sync_status_name(snapshot->status));
+    else
+        wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"interrupted\": ");
+    if (available)
+        wbuf_text(buffer, snapshot->interrupted ? L"true" : L"false");
+    else
+        wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"lastError\": ");
+    if (available) wbuf_number(buffer, snapshot->last_error);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"errorCount\": ");
+    if (available) wbuf_number(buffer, snapshot->error_count);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"lastAttemptUtc\": ");
+    if (available) wbuf_filetime_utc(buffer, snapshot->last_attempt);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"lastSuccessUtc\": ");
+    if (available) wbuf_filetime_utc(buffer, snapshot->last_success);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"lastDurationMs\": ");
+    if (available) wbuf_u64(buffer, snapshot->last_duration_ms);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"filesCopied\": ");
+    if (available) wbuf_u64(buffer, snapshot->files_copied);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"bytesCopied\": ");
+    if (available) wbuf_u64(buffer, snapshot->bytes_copied);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L",\n    \"filesDeleted\": ");
+    if (available) wbuf_u64(buffer, snapshot->files_deleted);
+    else wbuf_text(buffer, L"null");
+    wbuf_text(buffer, L"\n  }");
+}
+
+static void print_sync_timestamp(LPCWSTR label, ULONGLONG filetime_value)
+{
+    WCHAR text[40];
+    if (format_filetime_utc(filetime_value, text, _countof(text)))
+        wprintf(L"%ls: %ls\n", label, text);
+}
+
+static void print_sync_status_human(const SYNC_STATUS_SNAPSHOT *snapshot)
+{
+    if (!snapshot || snapshot->windows_error) {
+        wprintf(L"Synchronization status: unavailable (Windows error %lu)\n",
+            snapshot ? snapshot->windows_error : ERROR_INVALID_DATA);
+        return;
+    }
+    if (!snapshot->available) {
+        wprintf(L"Synchronization status: no attempt recorded\n");
+        return;
+    }
+
+    wprintf(L"Synchronization status: %ls%s | Last error: %lu | Error count: %lu\n",
+        sync_status_name(snapshot->status),
+        snapshot->interrupted ? L" (previous attempt interrupted)" : L"",
+        snapshot->last_error, snapshot->error_count);
+    print_sync_timestamp(L"  Last attempt (UTC)", snapshot->last_attempt);
+    print_sync_timestamp(L"  Last success (UTC)", snapshot->last_success);
+    wprintf(L"  Last run: %llu ms | %llu files copied | %llu bytes copied | %llu entries deleted\n",
+        (unsigned long long)snapshot->last_duration_ms,
+        (unsigned long long)snapshot->files_copied,
+        (unsigned long long)snapshot->bytes_copied,
+        (unsigned long long)snapshot->files_deleted);
 }
 
 static BOOL write_status_json_stdout(LPCWSTR text)
@@ -1349,7 +1601,7 @@ static void wbuf_compact_json(WBUF *buffer)
 
 static BOOL print_live_status_json(LPCWSTR mount_point,
     const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms,
-    BOOL compact, WCHAR profile_slot)
+    BOOL compact, WCHAR profile_slot, const SYNC_STATUS_SNAPSHOT *sync_status)
 {
     WBUF output = {0};
     ULONGLONG system_available = snapshot->system_available_bytes;
@@ -1421,6 +1673,8 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
     wbuf_text(&output, L",\n  \"lifetimeMaxWriteBytesPerSec\": ");
     if (snapshot->lifetime_stats_available) wbuf_u64(&output, snapshot->lifetime_max_write_bytes_per_sec);
     else wbuf_text(&output, L"null");
+    if (sync_status)
+        wbuf_sync_status(&output, sync_status);
     wbuf_text(&output, L"\n}\n");
 
     if (compact) {
@@ -1513,7 +1767,7 @@ static BOOL status_command(LPCWSTR mount_point, BOOL json_output)
     now = GetTickCount64();
     age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
     return json_output ?
-        print_live_status_json(mount_point, &snapshot, age_ms, FALSE, 0) :
+        print_live_status_json(mount_point, &snapshot, age_ms, FALSE, 0, NULL) :
         print_live_status_human(mount_point, &snapshot, age_ms);
 }
 
@@ -1549,7 +1803,8 @@ static BOOL profile_mount_point(const PROFILE *profile,
     return FALSE;
 }
 
-static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error, WCHAR profile_slot)
+static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error,
+    WCHAR profile_slot, const SYNC_STATUS_SNAPSHOT *sync_status)
 {
     WBUF output = {0};
     wbuf_text(&output, L"{\n  \"mountPoint\": ");
@@ -1561,6 +1816,8 @@ static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error, WCHA
     }
     wbuf_text(&output, L",\n  \"telemetryAvailable\": false,\n  \"windowsError\": ");
     wbuf_number(&output, error);
+    if (sync_status)
+        wbuf_sync_status(&output, sync_status);
     wbuf_text(&output, L"\n}\n");
     wbuf_compact_json(&output);
     wbuf_char(&output, L'\n');
@@ -1587,7 +1844,10 @@ static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error, WCHA
 static BOOL status_all_command(BOOL json_lines)
 {
     CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
+    HKEY registry_key = NULL;
     DWORD i, configured = 0;
+    DWORD wanted_drive;
+    LONG registry_error;
     BOOL output_ok = TRUE;
 
     if (!config) return FALSE;
@@ -1596,20 +1856,38 @@ static BOOL status_all_command(BOOL json_lines)
         return FALSE;
     }
 
+    wanted_drive = (DWORD)configured_wanted_drive(config);
+    registry_error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, AIMTK_REG_PATH, 0,
+        KEY_QUERY_VALUE, &registry_key);
+    if (registry_error != ERROR_SUCCESS) {
+        fwprintf(stderr, L"Cannot read synchronization status from HKLM\\%ls (Windows error %ld).\n",
+            AIMTK_REG_PATH, registry_error);
+        free(config);
+        return FALSE;
+    }
+
     for (i = 0; i < config->profile_count; ++i) {
         const PROFILE *profile = &config->profiles[i];
         WCHAR mount_point[MAX_PATH];
         AIMTK_RAMDISK_TELEMETRY snapshot;
+        SYNC_STATUS_SNAPSHOT sync_status;
         DWORD error = ERROR_SUCCESS;
         ULONGLONG now, age_ms;
 
+        ZeroMemory(&sync_status, sizeof(sync_status));
+        read_sync_status_snapshot(registry_key, profile->slot,
+            (WCHAR)wanted_drive, &sync_status);
+
         if (!profile_mount_point(profile, mount_point, _countof(mount_point))) {
             if (json_lines) {
-                if (!print_unavailable_status_json(L"(invalid configured mount point)", ERROR_INVALID_DATA, profile->slot))
+                if (!print_unavailable_status_json(L"(invalid configured mount point)",
+                        ERROR_INVALID_DATA, profile->slot, &sync_status))
                     output_ok = FALSE;
             } else {
                 wprintf(L"Profile [%lc]: invalid or missing mount-point configuration\n",
                     profile->slot);
+                print_sync_status_human(&sync_status);
+                wprintf(L"\n");
             }
             ++configured;
             if (!output_ok) break;
@@ -1619,11 +1897,14 @@ static BOOL status_all_command(BOOL json_lines)
         ++configured;
         if (!read_live_telemetry(mount_point, &snapshot, &error)) {
             if (json_lines) {
-                if (!print_unavailable_status_json(mount_point, error, profile->slot))
+                if (!print_unavailable_status_json(mount_point, error,
+                        profile->slot, &sync_status))
                     output_ok = FALSE;
             } else {
                 wprintf(L"Profile [%lc] — %ls: telemetry unavailable (Windows error %lu)\n",
                     profile->slot, mount_point, error);
+                print_sync_status_human(&sync_status);
+                wprintf(L"\n");
             }
             if (!output_ok) break;
             continue;
@@ -1632,12 +1913,14 @@ static BOOL status_all_command(BOOL json_lines)
         now = GetTickCount64();
         age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
         if (json_lines) {
-            if (!print_live_status_json(mount_point, &snapshot, age_ms, TRUE, profile->slot))
+            if (!print_live_status_json(mount_point, &snapshot, age_ms,
+                    TRUE, profile->slot, &sync_status))
                 output_ok = FALSE;
         } else {
             wprintf(L"Profile [%lc]\n", profile->slot);
             if (!print_live_status_human(mount_point, &snapshot, age_ms))
                 output_ok = FALSE;
+            print_sync_status_human(&sync_status);
             wprintf(L"\n");
         }
         if (!output_ok) break;
@@ -1651,6 +1934,8 @@ static BOOL status_all_command(BOOL json_lines)
         output_ok = FALSE;
     }
 
+    if (registry_key)
+        RegCloseKey(registry_key);
     free(config);
     return output_ok;
 }
@@ -1702,7 +1987,8 @@ static void usage(void)
         L"Unspecified settings and profiles are retained. Import requires elevation.\n"
         L"Only recognized AIM configuration fields are read or written; import does not\n"
         L"mount or unmount disks. status is read-only and reports live telemetry.\n"
-        L"status --all enumerates configured profiles; --jsonl emits one JSON object per line.\n",
+        L"status --all enumerates configured profiles and includes saved synchronization status;\n"
+        L"--jsonl emits one JSON object per line.\n",
         AIMTK_REG_PATH);
 }
 

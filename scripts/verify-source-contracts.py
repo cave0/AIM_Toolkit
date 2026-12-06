@@ -155,6 +155,40 @@ def main() -> int:
                   "sessionWriteBytes", "allocationFailures", "lifetimeStatsAvailable"):
         require(cli, rf'\\"{field}\\"', f"CLI JSON status includes {field}")
     require(cli_notes, r"Status is read-only", "CLI documentation states status is read-only")
+
+    # The synchronization service stores either unprefixed values for WantedDrive
+    # or <slot>_prefixed values for all other drive/folder profiles. The CLI must
+    # mirror that mapping and query the registry without changing service state.
+    sync_writer = re.search(r"static void set_disk_value\(.*?\n\}", service, re.DOTALL)
+    if sync_writer is None:
+        raise AssertionError("service synchronization registry writer not found")
+    require(sync_writer.group(0), r"disk_key == wanted_drive", "service uses unprefixed synchronization values for WantedDrive")
+    require(sync_writer.group(0), r"value_name\[0\] = disk_key", "service prefixes synchronization values for other profiles")
+
+    sync_reader = re.search(r"static BOOL read_sync_status_snapshot\(.*?\n\}", cli, re.DOTALL)
+    if sync_reader is None:
+        raise AssertionError("CLI synchronization status reader not found")
+    sync_reader_source = sync_reader.group(0)
+    require(sync_reader_source, r"read_profile_sync_value", "CLI queries each synchronization registry field")
+    if re.search(r"RegSetValueExW|RegCreateKeyExW|RegDeleteValueW", sync_reader_source):
+        raise AssertionError("CLI synchronization status reader must remain read-only")
+    require(cli, r"static BOOL make_sync_registry_value_name", "CLI maps registry status names by profile slot")
+    require(cli, r"slot == wanted_drive", "CLI uses the unprefixed status name for the configured drive")
+    require(cli, r"KEY_QUERY_VALUE", "CLI opens synchronization status registry data read-only")
+    require(cli, r"FileTimeToSystemTime", "CLI formats synchronization FILETIME values as UTC")
+    for field in ("SyncStatus", "SyncInterrupted", "SyncLastAttempt", "SyncLastSuccess",
+                  "SyncLastDurationMs", "SyncFilesCopied", "SyncBytesCopied",
+                  "SyncFilesDeleted", "SyncErrorCount", "SyncLastError"):
+        require(cli, rf'L"{field}"', f"CLI reads synchronization field {field}")
+    for field in ("available", "windowsError", "status", "interrupted", "lastError",
+                  "errorCount", "lastAttemptUtc", "lastSuccessUtc", "lastDurationMs",
+                  "filesCopied", "bytesCopied", "filesDeleted"):
+        require(cli, rf'\\"{field}\\"', f"CLI JSON synchronization object includes {field}")
+    status_all = re.search(r"static BOOL status_all_command\(.*?\n\}", cli, re.DOTALL)
+    if status_all is None:
+        raise AssertionError("CLI all-profile status command not found")
+    require(status_all.group(0), r"read_sync_status_snapshot", "all-profile status includes synchronization state")
+    require(cli_notes, r"status --all[\s\S]*?synchronization", "CLI documentation describes synchronization status output")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
     require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
     require(root_build, r"cd \.\.\\AIMtk-cli[\s\S]*?call comp\.bat -", "local build includes CLI")
