@@ -11,6 +11,10 @@
 #include <wchar.h>
 #include <wctype.h>
 #include <limits.h>
+#include <string.h>
+#ifndef _countof
+#define _countof(a) (sizeof(a) / sizeof((a)[0]))
+#endif
 
 #define AIMTK_REG_PATH L"SOFTWARE\\AIM-tk"
 #define JSON_FORMAT L"AIMToolkitConfig"
@@ -390,7 +394,7 @@ static BOOL write_utf8_file(LPCWSTR path, const WBUF *buffer)
     char *utf8;
     BOOL result = FALSE;
     if (buffer->failed || !buffer->data) return FALSE;
-    bytes = WideCharToMultiByte(CP_UTF8, 0, buffer->data, (int)buffer->length,
+    bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer->data, (int)buffer->length,
         NULL, 0, NULL, NULL);
     if (!bytes) return FALSE;
     utf8 = (char*)malloc((size_t)bytes);
@@ -682,6 +686,7 @@ static BOOL decode_string(const JSON_PARSER *parser, int token_index, WCHAR *out
             }
         }
         if (out + 1 >= cch) return FALSE;
+        if (ch == 0) return FALSE;
         output[out++] = ch;
     }
     output[out] = 0;
