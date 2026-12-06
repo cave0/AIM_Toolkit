@@ -876,7 +876,7 @@ static void remove_reg_param(WCHAR item_to_remove)
 static BOOL copy_list_param(WCHAR *param_name, BOOL copy_sync)
 {
 	WCHAR **list = copy_sync ? param_list_sync : param_list;
-	BYTE data[2048];
+	BYTE data[AIMTK_AUTO_FOLDER_LIST_MAX_CHARS * sizeof(WCHAR)];
 	DWORD data_size, type;
 	LONG result;
 	int i, j;
@@ -889,8 +889,13 @@ static BOOL copy_list_param(WCHAR *param_name, BOOL copy_sync)
 			type = REG_DWORD;
 			memcpy(data, &numa_node, sizeof numa_node);
 			result = ERROR_SUCCESS;
-		} else
-			result = RegQueryValueExW(registry_key, list[i], NULL, &type, data, &data_size);
+		} else if (!copy_sync && !wcscmp(list[i], L"AutoFolders")) {
+            type = REG_SZ;
+            data_size = (DWORD)((wcslen(auto_folders) + 1) * sizeof(WCHAR));
+            CopyMemory(data, auto_folders, data_size);
+            result = ERROR_SUCCESS;
+        } else
+            result = RegQueryValueExW(registry_key, list[i], NULL, &type, data, &data_size);
 		if (result == ERROR_FILE_NOT_FOUND) {
 			RegDeleteValueW(registry_key, param_name);
 			continue;
