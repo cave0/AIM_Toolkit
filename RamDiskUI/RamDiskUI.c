@@ -121,7 +121,7 @@ enum {
 };
 static WCHAR *t[NB_TXT] = {};
 
-static void load_lang()
+static BOOL load_lang(void)
 {
 	HANDLE h;
 	LARGE_INTEGER size;
@@ -132,29 +132,27 @@ static void load_lang()
 	ZeroMemory(t, sizeof(t));
 	h = CreateFile(L"lang.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
 		NULL, OPEN_EXISTING, 0, NULL);
-	if (h == INVALID_HANDLE_VALUE) {
-		MessageBoxA(NULL, "Warning: cannot find lang.txt.", "AIM Toolkit", MB_ICONERROR);
-		return;
-	}
+	if (h == INVALID_HANDLE_VALUE)
+		return FALSE;
 
 	if (!GetFileSizeEx(h, &size) || size.QuadPart < sizeof(WCHAR) ||
 		size.QuadPart > (1 << 17) || size.QuadPart % sizeof(WCHAR)) {
 		CloseHandle(h);
-		return;
+		return FALSE;
 	}
 
 	buf = VirtualAlloc(NULL, (SIZE_T)size.QuadPart + sizeof(WCHAR),
 		MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 	if (!buf) {
 		CloseHandle(h);
-		return;
+		return FALSE;
 	}
 
 	if (!ReadFile(h, buf, (DWORD)size.QuadPart, &dw, NULL) ||
 		dw != (DWORD)size.QuadPart) {
 		CloseHandle(h);
 		VirtualFree(buf, 0, MEM_RELEASE);
-		return;
+		return FALSE;
 	}
 	CloseHandle(h);
 	buf[dw / sizeof(WCHAR)] = 0;
@@ -162,25 +160,28 @@ static void load_lang()
 	current_str = wcsstr(buf, L"[RamDiskUI]");
 	if (!current_str) {
 		VirtualFree(buf, 0, MEM_RELEASE);
-		return;
+		return FALSE;
 	}
 
 	context = NULL;
 	if (!wcstok(current_str, L"\r\n", &context)) {
 		VirtualFree(buf, 0, MEM_RELEASE);
-		return;
+		return FALSE;
 	}
 	for (i = 0; i < NB_TXT; i++) {
 		t[i] = wcstok(NULL, L"\r\n", &context);
 		if (!t[i]) {
 			ZeroMemory(t, sizeof(t));
 			VirtualFree(buf, 0, MEM_RELEASE);
-			return;
+			return FALSE;
 		}
 	}
 
 	for (i = 0; i < (int)(dw / sizeof(WCHAR)); i++)
 		if (buf[i] == '#') buf[i] = '\n';
+
+	/* t[] points into buf, which remains valid for the process lifetime. */
+	return TRUE;
 }
 
 
@@ -2958,7 +2959,10 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 	PathAddBackslash(hlp_svc_path);
 	SetCurrentDirectory(hlp_svc_path);
 	wcscat(hlp_svc_path, L"AIMtk-svc.exe");
-	load_lang();
+	if (!load_lang()) {
+		MessageBoxA(NULL, "Cannot load a complete translation table from lang.txt. Restore the original file and restart AIM Toolkit.", "AIM Toolkit", MB_ICONERROR);
+		return 1;
+	}
 
 	h_scman = OpenSCManager(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
 	if ((h_svc = OpenService(h_scman, L"AIMtkRD", SERVICE_CHANGE_CONFIG | SERVICE_START | DELETE)))
