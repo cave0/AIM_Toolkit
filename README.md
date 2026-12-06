@@ -66,6 +66,24 @@ The individual component build scripts are in each component directory.
 
 The `status` command reads live RAM-disk telemetry without modifying disk or configuration state; pass a drive-letter or folder mount-point path, or use `status --all` to query all configured profiles. `status --all` also reports each profile's saved synchronization result, including last-run counters and UTC timestamps, even when its telemetry mapping is unavailable. Add `--json` for one object or `status --all --jsonl` for JSON Lines, including unavailable configured mappings and a nested `synchronization` object. Use `watch R:` to stream repeated telemetry samples until Ctrl+C; its default interval is one second, configurable from 250 to 60000 ms with `--interval-ms`. Add `--jsonl` to emit one timestamped status/error object per sample for log ingestion. Use `validate --json` for a machine-readable validity result on stdout; detailed validation errors remain on stderr. The JSON configuration file contains the `AIMToolkitConfig` format, version 1, default settings, and per-slot profiles. Drive-letter slots are `A`–`Z`; folder-mount slots are `0`–`9`. Import requires an elevated terminal, validates the complete file before writing, merges only supplied recognized configuration settings, preserves unspecified values and profiles, and rolls back earlier writes if a registry write fails. It does not mount/unmount disks and excludes runtime synchronization status and monitoring telemetry. See `DEVELOPMENT_NOTES_CLI.md` for the schema and safety semantics.
 
+## RAM-disk startup and standard folders
+
+AIM Toolkit can create a **memory-backed RAM disk without an image file**. In the RamDisk Configuration Tool, choose the drive size and unit, select **exFAT**, choose an allocation unit size (Default, 512 B, 1 KB, 2 KB, 4 KB, 8 KB, 16 KB, 32 KB, or 64 KB), leave the image-file field empty, and enable **Launch at Windows Startup**. The \`AIMtkRD\` automatic-start service creates and formats the in-memory disk from the saved profile. The selected allocation unit is passed to Windows \`format.com\`; Windows validates the value against the filesystem and sector size. A 4 KB logical-sector profile cannot use an allocation unit smaller than one sector.
+
+The **Create TEMP/cache folders** option (enabled by default for new profiles) creates these directories on a memory-backed disk:
+
+\`\`\`text
+Temp\User
+Temp\System
+AppDataLocal_Redirects\Microsoft\EdgeCache
+AppDataLocal_Redirects\Thinstall
+AppDataLocal_Redirects\CrashDumps
+\`\`\`
+
+The option is backed by the existing \`TempFolder\` setting, so existing configuration imports and profiles remain compatible. Folder creation is idempotent and refuses to follow a child reparse point. New profiles default to Quick Format to avoid a full-volume scan on a freshly created RAM disk; an explicitly saved Quick Format setting is preserved.
+
+Creating these directories does **not** redirect \`%TEMP%\`, \`%TMP%\`, \`%LOCALAPPDATA%\`, Edge, Thinstall, or CrashDumps. Configure environment variables, junctions, or application-specific redirection separately. A RAM disk without a persistence/synchronization policy is volatile: its contents disappear when it is removed or the system restarts.
+
 ## Driver dependency and release layout
 
 The repository includes a **Windows 10 x64 runtime driver package** and the required user-mode AIM dependencies under `files/`. The installer cabinet is intentionally restricted to Windows 10 x64; the former Windows 7, 8, and 8.1 cabinet entries were removed because those driver packages are not present in this repository.
