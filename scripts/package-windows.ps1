@@ -9,6 +9,7 @@ $releaseOut = Join-Path $repoRoot 'out\release'
 $executables = @(
     'AIMtk-Dlg.exe',
     'AIMtk-svc.exe',
+    'aimtk-cli.exe',
     'config.exe',
     'MountImg.exe',
     'RamDiskUI.exe',
@@ -90,6 +91,7 @@ $expectedCabMembers = @(
     'aimapi.dll',
     'AIMtk-Dlg.exe',
     'AIMtk-svc.exe',
+    'aimtk-cli.exe',
     'config.exe',
     'MountImg.exe',
     'RamDiskUI.exe',

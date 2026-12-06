@@ -2,6 +2,7 @@
 """Build-independent source-contract checks for AIM Toolkit Phase 4."""
 from pathlib import Path
 import ctypes
+import json
 import re
 import sys
 
@@ -28,6 +29,20 @@ def main() -> int:
     manifest = read("RamDiskUI/manifest")
     notes = read("DEVELOPMENT_NOTES_PHASE4_RESIZE.md")
     sync_notes = read("DEVELOPMENT_NOTES_PERSISTENCE.md")
+    cli = read("AIMtk-cli/aimtk-cli.c")
+    cli_build = read("AIMtk-cli/comp.bat")
+    root_build = read("comp_all.bat")
+    windows_build = read("scripts/build-windows.ps1")
+    package = read("scripts/package-windows.ps1")
+    cab = read("cab.txt")
+    installer = read("install/config.c")
+    cli_notes = read("DEVELOPMENT_NOTES_CLI.md")
+    cli_example_text = read("examples/aimtk-config.example.json")
+    try:
+        cli_example = json.loads(cli_example_text)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"CLI example is not valid JSON: {exc}") from exc
+
 
     require(telemetry, r"#define\s+AIMTK_TELEMETRY_VERSION\s+4UL", "telemetry ABI version 4")
     for field in ("resize_status", "resize_request_bytes", "resize_error", "resize_supported",
@@ -48,6 +63,63 @@ def main() -> int:
         ("AIMTK_RESIZE_STATUS_PARTIAL", "partial-failure reporting"),
     ):
         require(ramdyn, rf"\b{re.escape(symbol)}\b", description)
+
+    # First-party CLI: allowlisted configuration only, strict JSON validation,
+    # non-destructive merge, and best-effort rollback if a registry write fails.
+    require(cli, r"int wmain\(int argc, WCHAR \*\*argv\)", "Unicode console CLI entry point")
+    for command in ("list", "export", "validate", "import"):
+        require(cli, rf'L"{command}"', f"CLI supports {command}")
+    require(cli, r'#define AIMTK_REG_PATH L"SOFTWARE\\\\AIM-tk"', "CLI targets only the AIM configuration registry key")
+    require(cli, r"static const FIELD_DEF g_fields\[\]", "CLI uses a fixed registry-field allowlist")
+    require(cli, r"#define MAX_JSON_BYTES \(1024UL \* 1024UL\)", "CLI bounds JSON input size")
+    require(cli, r"#define MAX_JSON_DEPTH 64", "CLI bounds JSON nesting depth")
+    require(cli, r"!profile->count", "CLI rejects empty profile entries")
+    require(cli, r'JSON_FORMAT L"AIMToolkitConfig"', "CLI identifies a versioned JSON format")
+    require(cli, r"object_has_only", "CLI rejects unrecognized schema properties")
+    require(cli, r"Duplicate profile slot", "CLI rejects duplicate profile slots")
+    require(cli, r"validate_number", "CLI validates numeric field ranges")
+    require(cli, r"profile_field_allowed", "CLI limits per-profile settings to fields used by the UI")
+    require(cli, r"return value <= 2;", "CLI validates three-way allocation selectors")
+    require(cli, r"value >= 12 && value <= 30", "CLI enforces supported allocation block-size range")
+    require(cli, r"if \(!_wcsicmp\(name, L\"WantedDrive\"\)\) \{", "CLI treats drive-letter default as a string in JSON")
+    require(cli, r"CONFIG \*config = \(CONFIG\*\)calloc\(1, sizeof\(CONFIG\)\)", "large configuration snapshots are heap allocated")
+    require(cli, r"RegFlushKey\(key\)", "CLI flushes imported registry values")
+    if "CreateProcess" in cli or "ShellExecute" in cli:
+        raise AssertionError("CLI must not execute configured RunObject commands or launch processes")
+    if cli_example.get("format") != "AIMToolkitConfig" or cli_example.get("version") != 1:
+        raise AssertionError("CLI example does not use the supported format/version")
+    example_slots = [profile.get("slot") for profile in cli_example.get("profiles", [])]
+    if len(example_slots) != len(set(example_slots)) or any(
+        not isinstance(slot, str) or len(slot) != 1 or
+        not (("A" <= slot <= "Z") or ("0" <= slot <= "9"))
+        for slot in example_slots
+    ):
+        raise AssertionError("CLI example profile slots are invalid or duplicated")
+    installer_files = re.search(r"static WCHAR \*file_list\[\] = \{([^}]*)\};", installer)
+    if installer_files is None:
+        raise AssertionError("installer file list declaration not found")
+    installer_members = installer_files.group(1)
+    cli_index = installer_members.find('L"aimtk-cli.exe"')
+    config_index = installer_members.find('L"config.exe"')
+    if cli_index < 0 or config_index < 0 or cli_index >= config_index:
+        raise AssertionError("aimtk-cli.exe must precede config.exe so uninstall does not delete the running installer")
+
+    require(cli, r"RegQueryValueExW", "CLI snapshots existing registry values before import")
+    require(cli, r"old_size > MAX_STRING_CHARS \* sizeof\(WCHAR\)", "CLI bounds memory use when backing up existing registry values")
+    require(cli, r"rolling back earlier writes", "CLI attempts rollback when a registry write fails")
+    require(cli, r"RegDeleteValueW", "CLI rollback removes values that did not previously exist")
+    require(cli, r"Unspecified settings and profiles are retained", "CLI import is a non-destructive merge")
+    require(cli_build, r"-municode", "CLI is built with Unicode console startup")
+    require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
+    require(root_build, r"cd \.\.\\AIMtk-cli[\s\S]*?call comp\.bat -", "local build includes CLI")
+    require(windows_build, r"Directory = 'AIMtk-cli'; Executable = 'aimtk-cli\.exe'", "Windows CI builds CLI")
+    require(package, r"'aimtk-cli\.exe'", "release packaging includes CLI")
+    require(cab, r"files\\aimtk-cli\.exe", "installer CAB contains CLI")
+    require(installer, r"aimtk-cli\.exe", "installer installs and removes CLI")
+    require(cli_notes, r"Import is a", "CLI merge behavior is documented")
+    require(cli_notes, r"RunObject", "CLI import security implications are documented")
+    require(cli_example_text, r'"format": "AIMToolkitConfig"', "sample JSON uses the supported schema")
+    require(cli_example_text, r'"WantedDrive": "R"', "sample JSON uses a drive-letter default")
 
     require(ui, r"AIMTK_TELEMETRY_VERSION", "UI checks telemetry ABI version")
     require(ui, r"resize_supported", "UI capability gating")

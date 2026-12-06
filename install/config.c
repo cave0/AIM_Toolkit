@@ -37,7 +37,7 @@ static WCHAR path_prev[MAX_PATH + 30] = {};
 static WCHAR *process_path;
 static WCHAR desk[MAX_PATH + 100], *desk_ptr, desk_all[MAX_PATH + 100], *desk_all_ptr, startmenu[MAX_PATH + 100], *startmenu_ptr, startmenu_all[MAX_PATH + 100], *startmenu_all_ptr;
 static WCHAR cmd[32768];
-static WCHAR *file_list[] = {L"aim_cli.exe", L"aim_ll.exe", L"aimapi.dll", L"AIMtk-Dlg.exe", L"AIMtk-svc.exe", L"lang.txt", L"MountImg.exe", L"RamDiskUI.exe", L"RamDyn.exe", L"config.exe"};
+static WCHAR *file_list[] = {L"aim_cli.exe", L"aim_ll.exe", L"aimapi.dll", L"AIMtk-Dlg.exe", L"AIMtk-svc.exe", L"lang.txt", L"MountImg.exe", L"RamDiskUI.exe", L"RamDyn.exe", L"aimtk-cli.exe", L"config.exe"};
 static WCHAR *obsolete_list[] = {L"imdisk.cpl"};
 
 static WCHAR version_str[] = L"AIM Toolkit\n" APP_VERSION;
@@ -341,6 +341,7 @@ static void install(HWND hDlg)
 	move(L"lang.txt");
 	move(L"AIMtk-Dlg.exe");
 	move(L"config.exe");
+	move(L"aimtk-cli.exe");
 
 	// shortcuts
 	if (IsDlgButtonChecked(hDlg, ID_CHECK6)) {

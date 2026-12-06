@@ -11,6 +11,7 @@ files\aimapi.dll
 
 files\AIMtk-Dlg.exe
 files\AIMtk-svc.exe
+files\aimtk-cli.exe
 files\config.exe
 files\MountImg.exe
 files\RamDiskUI.exe
