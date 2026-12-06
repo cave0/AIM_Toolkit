@@ -372,8 +372,12 @@ static void serialize_settings(WBUF *buffer, const SETTING *settings, DWORD coun
         if (i) wbuf_char(buffer, L',');
         wbuf_json_string(buffer, settings[i].name);
         wbuf_char(buffer, L':');
-        if (settings[i].type == REG_DWORD) wbuf_number(buffer, settings[i].number);
-        else wbuf_json_string(buffer, settings[i].string_value);
+        if (settings[i].type == REG_DWORD && _wcsicmp(settings[i].name, L"WantedDrive"))
+            wbuf_number(buffer, settings[i].number);
+        else if (!_wcsicmp(settings[i].name, L"WantedDrive")) {
+            WCHAR drive[2] = {(WCHAR)settings[i].number, 0};
+            wbuf_json_string(buffer, drive);
+        } else wbuf_json_string(buffer, settings[i].string_value);
     }
     wbuf_char(buffer, L'}');
 }
@@ -737,7 +741,8 @@ static BOOL token_uint32(const JSON_PARSER *parser, int index, DWORD *value)
     if (index < 0 || index >= parser->count || parser->tokens[index].type != JT_PRIMITIVE)
         return FALSE;
     token = &parser->tokens[index];
-    if (token->start == token->end) return FALSE;
+    if (token->start == token->end ||
+        (token->end - token->start > 1 && parser->text[token->start] == L'0')) return FALSE;
     for (i = token->start; i < token->end; ++i) {
         WCHAR ch = parser->text[i];
         if (ch < L'0' || ch > L'9') return FALSE;
@@ -780,8 +785,20 @@ static BOOL parse_settings_object(const JSON_PARSER *parser, int object,
                 return FALSE;
             }
         } else {
-            if (!token_uint32(parser, value, &number) || !validate_number(name, number)) {
-                fwprintf(stderr, L"Field '%s' must be a valid 32-bit unsigned value.\n", name);
+            if (!_wcsicmp(name, L"WantedDrive")) {
+                WCHAR drive[8];
+                if (!decode_string(parser, value, drive, _countof(drive)) ||
+                    wcslen(drive) != 1 || drive[0] < L'A' || drive[0] > L'Z') {
+                    fwprintf(stderr, L"Field 'WantedDrive' must be a drive-letter string from A to Z.\n");
+                    return FALSE;
+                }
+                number = (DWORD)drive[0];
+            } else if (!token_uint32(parser, value, &number)) {
+                fwprintf(stderr, L"Field '%s' must be a 32-bit unsigned integer.\n", name);
+                return FALSE;
+            }
+            if (!validate_number(name, number)) {
+                fwprintf(stderr, L"Field '%s' has an out-of-range value.\n", name);
                 return FALSE;
             }
             if (!add_setting(settings, count, name, FALSE, number, NULL)) {
