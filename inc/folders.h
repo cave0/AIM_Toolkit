@@ -112,9 +112,7 @@ static BOOL AIMTKValidateAutoFolderList(LPCWSTR folder_list, DWORD max_chars,
             ++line_start;
             --line_length;
         }
-        while (line_length &&
-            (line_start[line_length - 1] == L' ' || line_start[line_length - 1] == L'\t'))
-            --line_length;
+        /* Preserve trailing whitespace so path validation rejects it. */
 
         if (line_length) {
             if (line_length >= _countof(path)) {
