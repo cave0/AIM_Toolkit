@@ -131,6 +131,13 @@ static const FIELD_DEF *find_field(LPCWSTR name)
     return NULL;
 }
 
+static BOOL profile_field_allowed(LPCWSTR name)
+{
+    return _wcsicmp(name, L"WantedDrive") && _wcsicmp(name, L"WinBoot") &&
+        _wcsicmp(name, L"RDUseMP") && _wcsicmp(name, L"RDMountCurrent") &&
+        _wcsicmp(name, L"ShowExplorer");
+}
+
 static BOOL valid_slot(WCHAR slot)
 {
     return (slot >= L'A' && slot <= L'Z') || (slot >= L'0' && slot <= L'9');
@@ -255,6 +262,7 @@ static BOOL load_registry_config(CONFIG *config)
         profile->slot = slot;
         for (j = 0; j < FIELD_COUNT; ++j) {
             SETTING value;
+            if (!profile_field_allowed(g_fields[j].name)) continue;
             _snwprintf(name, _countof(name), L"%c_%s", slot, g_fields[j].name);
             name[_countof(name) - 1] = 0;
             {
@@ -707,6 +715,15 @@ static BOOL object_has_only(const JSON_PARSER *parser, int object,
         for (i = 0; i < allowed_count; ++i)
             if (!wcscmp(name, allowed[i])) { found = TRUE; break; }
         if (!found) return FALSE;
+        {
+            int prior = object + 1;
+            WCHAR prior_name[128];
+            while (prior < key) {
+                if (!decode_string(parser, prior, prior_name, _countof(prior_name)) ||
+                    !wcscmp(prior_name, name)) return FALSE;
+                prior = next_token(parser, prior + 1);
+            }
+        }
         key = next_token(parser, key + 1);
     }
     return TRUE;
@@ -732,7 +749,7 @@ static BOOL token_uint32(const JSON_PARSER *parser, int index, DWORD *value)
 }
 
 static BOOL parse_settings_object(const JSON_PARSER *parser, int object,
-    SETTING *settings, DWORD *count)
+    SETTING *settings, DWORD *count, BOOL profile_settings)
 {
     int key, value;
     WCHAR name[128], string_value[MAX_STRING_CHARS];
@@ -748,7 +765,7 @@ static BOOL parse_settings_object(const JSON_PARSER *parser, int object,
             !decode_string(parser, key, name, _countof(name)))
             return FALSE;
         field = find_field(name);
-        if (!field) {
+        if (!field || (profile_settings && !profile_field_allowed(name))) {
             fwprintf(stderr, L"Unknown configuration field '%s'.\n", name);
             return FALSE;
         }
@@ -879,7 +896,7 @@ static BOOL parse_config_file(LPCWSTR path, CONFIG *config)
         fwprintf(stderr, L"Unsupported AIM Toolkit JSON format or version.\n");
         goto cleanup;
     }
-    if (!parse_settings_object(&parser, defaults_token, config->defaults, &config->default_count)) {
+    if (!parse_settings_object(&parser, defaults_token, config->defaults, &config->default_count, FALSE)) {
         fwprintf(stderr, L"Invalid defaults object.\n");
         goto cleanup;
     }
@@ -911,7 +928,7 @@ static BOOL parse_config_file(LPCWSTR path, CONFIG *config)
         }
         profile = &config->profiles[config->profile_count];
         profile->slot = slot_text[0];
-        if (!parse_settings_object(&parser, settings_token, profile->settings, &profile->count)) {
+        if (!parse_settings_object(&parser, settings_token, profile->settings, &profile->count, TRUE)) {
             fwprintf(stderr, L"Invalid settings for profile '%c'.\n", profile->slot);
             goto cleanup;
         }
