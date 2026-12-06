@@ -415,6 +415,7 @@ def main() -> int:
     save_worker = re.search(r"static DWORD __stdcall save_ramdisk\(.*?\n\}", service, re.DOTALL)
     if shutdown_worker is None or shutdown_handler is None or save_worker is None:
         raise AssertionError("shutdown sync worker or handler not found")
+    require(save_worker.group(0), r"wait_ms = \(mode == SYNC_MODE_PERIODIC \|\| mode == SYNC_MODE_SHUTDOWN\) \? 5000[\s\S]*?if \(mode == SYNC_MODE_SHUTDOWN\) service_update_stop_progress\(\);", "shutdown sync reports SCM progress while waiting for the global sync mutex")
     require(shutdown_worker.group(0), r"save_ramdisk\([\s\S]*?SYNC_MODE_SHUTDOWN[\s\S]*?InterlockedExchange\(&shutdown_sync_exit_code[\s\S]*?SetEvent\(stop_event\)", "shutdown worker publishes sync result before releasing service wait")
     require(shutdown_handler.group(0), r"CreateThread\(NULL, 0, shutdown_sync_thread[\s\S]*?InterlockedExchange\(&shutdown_sync_exit_code[\s\S]*?SetEvent\(stop_event\)", "shutdown thread creation failure is propagated and releases service wait")
     require(save_worker.group(0), r"stop:[\s\S]*?return overall_error", "sync operation returns its error to the shutdown wrapper")
