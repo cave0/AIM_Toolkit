@@ -129,7 +129,7 @@ try {
     )
     Invoke-ValidCase -Name 'valid installer ZIP' -Entries $validEntries
 
-    $tamperedInstaller = [System.Text.Encoding]::ASCII.GetBytes('@echo off' + [Environment]::NewLine + 'echo altered' + [Environment]::NewLine)
+    $tamperedInstaller = [System.Text.Encoding]::ASCII.GetBytes('@echo off' + [Environment]::NewLine + 'echo best' + [Environment]::NewLine)
     Invoke-RejectedCase -Name 'modified installer payload' -ExpectedError 'SHA-256 mismatch' -Entries @(
         @{ Name = "$releaseName/files.cab"; Bytes = $cabBytes },
         @{ Name = "$releaseName/install.bat"; Bytes = $tamperedInstaller }
