@@ -30,7 +30,9 @@ static DWORD svc_main_exit_code = ERROR_SUCCESS;
 static volatile LONG shutdown_sync_exit_code = ERROR_SUCCESS;
 
 static WCHAR *path_source, *path_dest, *base_source, *base_dest;
-static WCHAR *excluded_list[(500 + 1) / 3 + 1] = {};
+#define SYNC_EXCLUDED_MAX_CHARS 500
+#define SYNC_EXCLUDED_MAX_ENTRIES (SYNC_EXCLUDED_MAX_CHARS / 2 + 1)
+static WCHAR *excluded_list[SYNC_EXCLUDED_MAX_ENTRIES] = {};
 static DWORD flags;
 static void *buf;
 static ULONGLONG sync_files_copied, sync_bytes_copied, sync_files_deleted;
@@ -275,6 +277,76 @@ static BOOL recover_disk_sync_status(HKEY key, WCHAR disk_key, DWORD wanted_driv
 	return end_disk_sync_status_update(key, disk_key, wanted_drive, generation, &error);
 }
 
+
+static BOOL load_sync_excluded_list(HKEY key, LPCWSTR value_name, LPWSTR buffer,
+	SIZE_T cch_buffer, DWORD *error_out)
+{
+	DWORD type = 0, bytes;
+	SIZE_T chars;
+	LONG result;
+
+	if (error_out) *error_out = ERROR_SUCCESS;
+	if (!key || !value_name || !buffer || cch_buffer < 2 ||
+		cch_buffer > MAXDWORD / sizeof(WCHAR)) {
+		if (error_out) *error_out = ERROR_INVALID_PARAMETER;
+		return FALSE;
+	}
+	buffer[0] = 0;
+	bytes = (DWORD)(cch_buffer * sizeof(WCHAR));
+	result = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)buffer, &bytes);
+	if (result == ERROR_FILE_NOT_FOUND)
+		return TRUE;
+	if (result != ERROR_SUCCESS) {
+		if (error_out) *error_out = (DWORD)result;
+		return FALSE;
+	}
+	if (type != REG_SZ || bytes < sizeof(WCHAR) ||
+		bytes > cch_buffer * sizeof(WCHAR) || bytes % sizeof(WCHAR)) {
+		if (error_out) *error_out = ERROR_INVALID_DATA;
+		return FALSE;
+	}
+	chars = bytes / sizeof(WCHAR);
+	if (buffer[chars - 1] != 0 || lstrlenW(buffer) != chars - 1) {
+		if (error_out) *error_out = ERROR_INVALID_DATA;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* SyncExcluded accepts CRLF, LF, or CR separators from REG_SZ/CLI imports. */
+static BOOL parse_sync_excluded_list(LPWSTR buffer, DWORD *error_out)
+{
+	WCHAR *cursor;
+	DWORD count = 0;
+
+	if (error_out) *error_out = ERROR_SUCCESS;
+	ZeroMemory(excluded_list, sizeof excluded_list);
+	if (!buffer) {
+		if (error_out) *error_out = ERROR_INVALID_PARAMETER;
+		return FALSE;
+	}
+	cursor = buffer;
+	while (*cursor) {
+		WCHAR *line_start = cursor;
+		while (*cursor && *cursor != L'\r' && *cursor != L'\n')
+			++cursor;
+		if (cursor > line_start) {
+			if (count >= _countof(excluded_list) - 1) {
+				ZeroMemory(excluded_list, sizeof excluded_list);
+				if (error_out) *error_out = ERROR_INVALID_DATA;
+				return FALSE;
+			}
+			excluded_list[count++] = line_start;
+		}
+		if (*cursor == L'\r') {
+			*cursor++ = 0;
+			if (*cursor == L'\n') ++cursor;
+		} else if (*cursor == L'\n') {
+			*cursor++ = 0;
+		}
+	}
+	return TRUE;
+}
 
 static BOOL copy_file(BOOL is_directory)
 {
@@ -896,20 +968,16 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		}
 
 		// Excluded folders
-		ZeroMemory(excluded_list, sizeof excluded_list);
 		sync_excluded = path_dest + 32768;
-		*sync_excluded = 0;
 		lstrcpyW(&key_name[2], L"SyncExcluded");
-		data_size = 499 * sizeof(WCHAR);
-		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)sync_excluded, &data_size);
-		sync_excluded[499] = 0;
-		for (i = 0;; i++) {
-			while (*(ULONG*)sync_excluded == '\r' + ('\n' << 16)) sync_excluded += 2;
-			if (!*sync_excluded || i >= _countof(excluded_list) - 1) break;
-			excluded_list[i] = sync_excluded;
-			do sync_excluded++; while (*sync_excluded && *(ULONG*)sync_excluded != '\r' + ('\n' << 16));
-			*sync_excluded = 0;
-			sync_excluded += 2;
+		{
+			DWORD exclusion_error = ERROR_SUCCESS;
+			if (!load_sync_excluded_list(reg_key, key_ptr, sync_excluded,
+					SYNC_EXCLUDED_MAX_CHARS, &exclusion_error) ||
+				!parse_sync_excluded_list(sync_excluded, &exclusion_error)) {
+				set_sync_error(exclusion_error ? exclusion_error : ERROR_INVALID_DATA);
+				goto disk_finished;
+			}
 		}
 
 		lstrcpyW(path_source, L"\\\\?\\");
