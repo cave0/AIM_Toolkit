@@ -453,6 +453,23 @@ def main() -> int:
     require(service, r"WaitForMultipleObjects\(2, wait_handles, FALSE, INFINITE\)", "suspend worker exits when the service stop event is signaled")
     require(service, r"WaitForSingleObject\(sleep_thread, INFINITE\)", "service joins the suspend worker before stopping")
     require(service, r"sync_deadline_tick\s*=\s*mode\s*==\s*SYNC_MODE_SLEEP\s*\?\s*GetTickCount64\(\)\s*\+\s*SYNC_SLEEP_BUDGET_MS\s*:\s*0", "suspend sync has a bounded traversal target")
+    require(ui, r"static BOOL create_directory_component\(LPCWSTR path\)[\s\S]*?ERROR_ALREADY_EXISTS[\s\S]*?FILE_ATTRIBUTE_REPARSE_POINT", "standard folder creation accepts only existing non-reparse directories")
+    standard_folders = re.search(r"static BOOL create_ramdisk_standard_folders\(LPCWSTR volume_root\)(.*?)\n\}", ui, re.DOTALL)
+    if standard_folders is None:
+        raise AssertionError("standard RAM-disk folder list not found")
+    for relative_path in ("Temp", r"Temp\User", r"Temp\System",
+                          "AppDataLocal_Redirects", r"AppDataLocal_Redirects\Microsoft",
+                          r"AppDataLocal_Redirects\Microsoft\EdgeCache",
+                          r"AppDataLocal_Redirects\Thinstall",
+                          r"AppDataLocal_Redirects\CrashDumps"):
+        require(standard_folders.group(1), re.escape(f'L"{relative_path}"'),
+                f"standard RAM-disk folders include {relative_path}")
+    require(ui, r"if \(!mount_file && temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "interactive in-memory RAM-disk creation applies the standard folder option")
+    require(service, r"if \(reg_temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "Windows startup creates the standard folders for enabled in-memory profiles")
+    require(ui, r"Create TEMP/cache folders", "TEMP option label advertises standard cache-folder creation")
+    require(ui, r"Allocation unit size:", "format-size control uses the Windows allocation-unit terminology")
+    require(ui, r"static DWORD cluster = 0, quick_format = TRUE", "new profiles default to quick format for newly created RAM disks")
+    require(service, r"reg_quick_format = TRUE", "startup profiles without a saved format preference default to quick format")
     require(ui, r"ID_CHECK13", "Data tab exposes suspend synchronization option")
     require(ui, r"IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*<<\s*4", "suspend synchronization option persists in profile flags")
     require(ui, r"sync_active\s*=\s*\(sync_flags\s*\|\|\s*IsDlgButtonChecked\(hDlg, ID_CHECK13\)\s*\|\|\s*sync_interval\)\s*&&\s*image_file\[0\]", "sleep-only profiles can configure copy policies")
