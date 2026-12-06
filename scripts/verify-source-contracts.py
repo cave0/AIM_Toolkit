@@ -100,7 +100,7 @@ def main() -> int:
     for case in ("malformed JSON", "duplicate setting property", "unknown root property",
                  "unsupported format version", "numeric range violation", "uint32 overflow",
                  "wrong setting type", "all numeric lower boundaries", "all numeric upper boundaries",
-                 "escaped Unicode surrogate pair", "file-system value", "NUMA sentinel",
+                 "escaped Unicode surrogate pair", "file-system value", "NUMA sentinel", "sync interval",
                  "maximum Label length", "Label over limit", "maximum SyncExcluded length",
                  "SyncExcluded over limit", "maximum RDMountPoint length", "RDMountPoint over limit",
                  "invalid Unit=3", "invalid BlockSize=11", "invalid FileSystem=512",
