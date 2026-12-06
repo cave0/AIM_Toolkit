@@ -72,6 +72,10 @@ jobs:
         shell: pwsh
         run: ./scripts/package-windows.ps1
 
+      - name: Exercise CAB member verifier
+        shell: pwsh
+        run: ./scripts/test-cab-members.ps1
+
       - name: Exercise release ZIP verifier
         shell: pwsh
         run: ./scripts/test-release-zip.ps1
