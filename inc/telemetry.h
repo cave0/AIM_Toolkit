@@ -4,7 +4,7 @@
 #include <windows.h>
 
 #define AIMTK_TELEMETRY_MAGIC 0x4B544941UL /* "AITK" */
-#define AIMTK_TELEMETRY_VERSION 3UL
+#define AIMTK_TELEMETRY_VERSION 4UL
 #define AIMTK_TELEMETRY_STATE_INITIALIZING 0UL
 #define AIMTK_TELEMETRY_STATE_RUNNING      1UL
 #define AIMTK_TELEMETRY_STATE_FAILED       2UL
@@ -50,6 +50,12 @@ typedef struct _AIMTK_RAMDISK_TELEMETRY {
     volatile LONG64 resize_request_bytes;
     DWORD resize_error;
     DWORD resize_supported;
+    ULONGLONG lifetime_read_bytes;
+    ULONGLONG lifetime_write_bytes;
+    ULONGLONG lifetime_peak_allocated_bytes;
+    ULONGLONG lifetime_max_read_bytes_per_sec;
+    ULONGLONG lifetime_max_write_bytes_per_sec;
+    DWORD lifetime_stats_available;
 } AIMTK_RAMDISK_TELEMETRY;
 
 /* Case-insensitive FNV-1a hash over UTF-16 code units. */

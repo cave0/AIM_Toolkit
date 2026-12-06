@@ -1,12 +1,12 @@
 # AIM Toolkit: Windows 10 x64 monitoring increment
 
-This source change adds the first monitoring milestone only. It does not modify the Arsenal kernel driver, implement NUMA allocation, change persistence behaviour, or implement live resizing.
+This increment extends the Monitoring page with checkpointed lifetime statistics. It does not modify the Arsenal kernel driver, implement NUMA allocation, or change RAM-disk content/image persistence behaviour.
 
 ## Changed files
 
-- `inc/telemetry.h` — versioned shared-memory telemetry structure and stable mapping-name helper.
-- `RamDyn/RamDyn.c` — allocation/I/O/reclamation counters, shared-memory publisher, process-owner checking, and a 500 ms telemetry worker.
-- `RamDiskUI/RamDiskUI.c` — read-only mapping client, snapshot reader, rate calculation, and the fourth property-sheet page.
+- `inc/telemetry.h` — version 4 shared-memory telemetry structure and stable mapping-name helper.
+- `RamDyn/RamDyn.c` — allocation/I/O/reclamation counters, shared-memory publisher, per-mount-point lifetime-statistics persistence, process-owner checking, and a 500 ms telemetry worker.
+- `RamDiskUI/RamDiskUI.c` — read-only mapping client, snapshot reader, rate calculation, lifetime metrics display, and the fourth property-sheet page.
 - `RamDiskUI/resource.h` — resource identifiers for the Monitoring page.
 - `RamDiskUI/resource.rc` — Monitoring page layout.
 
@@ -14,7 +14,7 @@ This source change adds the first monitoring milestone only. It does not modify 
 
 `RamDyn.exe` creates a named page-file mapping in the `Global\\` namespace. The name is derived from a case-insensitive FNV-1a hash of the mount-point path (normalizing `/` to `\\`). The service-side writer receives full access; Administrators receive full access; Built-in Users receive read access. `RamDiskUI.exe` opens the mapping using `FILE_MAP_READ`.
 
-The shared structure includes a magic value, ABI version, structure size, owner PID, state, and a sequence field. The writer publishes updates using an odd/even sequence counter. The GUI reads the sequence using aligned volatile reads and memory barriers; it does not use interlocked read-modify-write operations on its read-only mapping.
+The shared structure includes a magic value, ABI version 4, structure size, owner PID, state, lifetime counters, and a sequence field. The writer publishes updates using an odd/even sequence counter. The GUI reads the sequence using aligned volatile reads and memory barriers; it does not use interlocked read-modify-write operations on its read-only mapping.
 
 If a mapping already exists, a new `RamDyn.exe` checks the recorded owner PID. It will not overwrite a mapping while its previous owner process is still running. A stale mapping can be reinitialized after the previous owner has exited. Telemetry is optional: failure to create or map the telemetry object does not prevent the RAM disk from mounting.
 
@@ -22,7 +22,10 @@ If a mapping already exists, a new `RamDyn.exe` checks the recorded owner PID. I
 
 - **Configured capacity** is the virtual disk size reported to the proxy.
 - **Allocated backing / peak backing** are the current/high-water number of allocated backing blocks multiplied by the configured block size. In AWE and large-page modes this corresponds to allocated physical backing. In ordinary virtual-memory mode it is committed backing capacity, not a measurement of resident working-set RAM. It must not be presented as exact physical RAM usage.
-- **Read/write totals and throughput** count bytes requested through the `RamDyn` read/write handlers. The GUI calculates rates from successive snapshots. Initial image-file preloading is not included. The existing write handler increments the counter before backing allocation, so request totals do not guarantee that every write was successfully backed.
+- **Session read/write totals and throughput** count bytes requested through the `RamDyn` read/write handlers. Initial image-file preloading is not included. The existing write handler increments the counter before backing allocation, so request totals do not guarantee that every write was successfully backed.
+- **Lifetime read/write totals** are accumulated per mount-point path and stored under `HKLM\\SOFTWARE\\AIM-tk\\Statistics\\<path-hash>`. RamDyn checkpoints them at 60-second intervals. A forced process termination or power loss can lose activity since the last checkpoint; a registry access failure disables persistent statistics but does not affect disk creation.
+- **Lifetime peak backing** is the maximum backing allocation observed across sessions. **Lifetime maximum read/write throughput** is the highest one-second-normalized rate observed by the 500 ms telemetry sampler; it is a sampled peak, not a hardware benchmark. These values are checkpointed with the totals.
+- Lifetime metrics are per normalized mount-point path. Moving a disk to another mount point starts a separate record; changing a drive letter does not migrate old statistics.
 - **UNMAP-released** and **zero-write releases** count full backing blocks that the existing code marks as released through its TRIM/UNMAP or all-zero-write paths. Partial-block zeroing is not counted. The original release paths do not inspect the return values from `NtFreeVirtualMemory` / `FreeUserPhysicalPages`; these counters therefore reflect AIM's internal block accounting, not independent confirmation that Windows accepted every memory-release call.
 - **Allocation failures** count backing-block allocation failures in the virtual/AWE/image-preload paths. They are not a count of all Windows memory-management errors or telemetry setup errors.
 - **Low-memory warnings** count calls that reach the low-memory warning path; the UI message itself is throttled by the existing code.
@@ -55,6 +58,7 @@ The prebuilt binaries and CAB data shipped in the source archive are not rebuilt
 8. Restart a dynamic RAM disk at the same mount point while the Monitoring page is open; verify that stale mapping ownership is detected and the new process publishes fresh data.
 9. Confirm that a telemetry mapping failure does not stop RAM-disk creation.
 10. Check the dashboard against independent system/process measurements. In Virtual mode, do not equate allocated backing capacity with resident physical RAM.
+11. Restart the same mount point and confirm lifetime read/write totals and peak metrics persist. Terminate RamDyn abruptly immediately after activity and confirm that any lost data is bounded by the last successful 60-second checkpoint. Deny write access to the statistics registry key and verify that disk creation still succeeds while the UI reports lifetime metrics as unavailable.
 
 ## Validation status
 

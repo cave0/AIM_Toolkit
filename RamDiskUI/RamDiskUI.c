@@ -412,6 +412,8 @@ static void monitor_update_dialog(HWND hDlg)
         SetDlgItemText(hDlg, ID_MON_METHOD, L"-");
         SetDlgItemText(hDlg, ID_MON_RECLAIM, L"-");
         SetDlgItemText(hDlg, ID_MON_NUMA, L"-");
+        SetDlgItemText(hDlg, ID_MON_MAX_READ, L"-");
+        SetDlgItemText(hDlg, ID_MON_MAX_WRITE, L"-");
         SetDlgItemText(hDlg, ID_MON_RESIZE_STATUS, L"Resize requires a running dynamic NTFS RAM disk");
         EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_MB), FALSE);
         EnableWindow(GetDlgItem(hDlg, ID_MON_RESIZE_GO), FALSE);
@@ -469,7 +471,8 @@ static void monitor_update_dialog(HWND hDlg)
     SetDlgItemText(hDlg, ID_MON_CAPACITY, text);
     monitor_format_size(text, _countof(text), snapshot.allocated_bytes);
     SetDlgItemText(hDlg, ID_MON_ALLOCATED, text);
-    monitor_format_size(text, _countof(text), snapshot.peak_allocated_bytes);
+    if (snapshot.lifetime_stats_available) monitor_format_size(text, _countof(text), snapshot.lifetime_peak_allocated_bytes);
+    else lstrcpyW(text, L"Not persisted");
     SetDlgItemText(hDlg, ID_MON_PEAK, text);
     monitor_format_size(text, _countof(text), snapshot.system_available_bytes);
     SetDlgItemText(hDlg, ID_MON_AVAILABLE, text);
@@ -490,10 +493,21 @@ static void monitor_update_dialog(HWND hDlg)
     monitor_previous_write = snapshot.write_bytes_total;
     monitor_previous_tick = now;
 
-    monitor_format_size(text, _countof(text), snapshot.read_bytes_total);
-    SetDlgItemText(hDlg, ID_MON_TOTAL_READ, text);
-    monitor_format_size(text, _countof(text), snapshot.write_bytes_total);
-    SetDlgItemText(hDlg, ID_MON_TOTAL_WRITE, text);
+    if (snapshot.lifetime_stats_available) {
+        monitor_format_size(text, _countof(text), snapshot.lifetime_read_bytes);
+        SetDlgItemText(hDlg, ID_MON_TOTAL_READ, text);
+        monitor_format_size(text, _countof(text), snapshot.lifetime_write_bytes);
+        SetDlgItemText(hDlg, ID_MON_TOTAL_WRITE, text);
+        monitor_format_rate(text, _countof(text), snapshot.lifetime_max_read_bytes_per_sec, 1000);
+        SetDlgItemText(hDlg, ID_MON_MAX_READ, text);
+        monitor_format_rate(text, _countof(text), snapshot.lifetime_max_write_bytes_per_sec, 1000);
+        SetDlgItemText(hDlg, ID_MON_MAX_WRITE, text);
+    } else {
+        SetDlgItemText(hDlg, ID_MON_TOTAL_READ, L"Not persisted");
+        SetDlgItemText(hDlg, ID_MON_TOTAL_WRITE, L"Not persisted");
+        SetDlgItemText(hDlg, ID_MON_MAX_READ, L"Not persisted");
+        SetDlgItemText(hDlg, ID_MON_MAX_WRITE, L"Not persisted");
+    }
     monitor_format_size(text, _countof(text), snapshot.trim_reclaimed_bytes);
     SetDlgItemText(hDlg, ID_MON_TRIM, text);
     monitor_format_size(text, _countof(text), snapshot.other_released_bytes);
