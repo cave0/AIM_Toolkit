@@ -410,13 +410,13 @@ def main() -> int:
     if service_main is None:
         raise AssertionError("service main entry point not found")
     service_main_source = service_main.group(0)
-    sleep_worker = re.search(r"static DWORD WINAPI sleep_sync_thread\\(.*?\\n\\}", service, re.DOTALL)
-    periodic_worker = re.search(r"static DWORD WINAPI periodic_sync_thread\\(.*?\\n\\}", service, re.DOTALL)
+    sleep_worker = re.search(r"static DWORD WINAPI sleep_sync_thread\(.*?\n\}", service, re.DOTALL)
+    periodic_worker = re.search(r"static DWORD WINAPI periodic_sync_thread\(.*?\n\}", service, re.DOTALL)
     if sleep_worker is None or periodic_worker is None:
         raise AssertionError("service worker entry point not found")
-    require(sleep_worker.group(0), r"wait_result == WAIT_FAILED[\\s\\S]*?return wait_error \\? wait_error : ERROR_GEN_FAILURE", "suspend worker reports wait failures in its thread exit code")
-    require(periodic_worker.group(0), r"shutdown_started[\\s\\S]*?WaitForSingleObject\\(stop_event, INFINITE\\)", "periodic worker remains alive and idle until shutdown sync completes")
-    require(periodic_worker.group(0), r"wait_result == WAIT_FAILED[\\s\\S]*?return wait_error \\? wait_error : ERROR_GEN_FAILURE", "periodic worker reports wait failures in its thread exit code")
+    require(sleep_worker.group(0), r"wait_result == WAIT_FAILED[\s\S]*?return wait_error \? wait_error : ERROR_GEN_FAILURE", "suspend worker reports wait failures in its thread exit code")
+    require(periodic_worker.group(0), r"shutdown_started[\s\S]*?WaitForSingleObject\(stop_event, INFINITE\)", "periodic worker remains alive and idle until shutdown sync completes")
+    require(periodic_worker.group(0), r"wait_result == WAIT_FAILED[\s\S]*?return wait_error \? wait_error : ERROR_GEN_FAILURE", "periodic worker reports wait failures in its thread exit code")
     require(service_main_source, r"HANDLE periodic_thread = NULL, sleep_thread = NULL", "service worker handles are initialized before startup")
     require(service_main_source, r"HANDLE worker_wait_handles\\[3\\]", "service retains explicit handles for both workers and the stop event")
     require(service_main_source, r"worker_wait_handles\\[0\\] = stop_event[\\s\\S]*?worker_wait_handles\\[2\\] = sleep_thread", "service wait set includes the stop event and both workers")
