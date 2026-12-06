@@ -90,3 +90,10 @@
 ## Files retained from the monitoring increment
 
 The source archive also retains the previously added monitoring work, including the versioned telemetry header, `RamDyn` counter publishing, and the Monitoring property-sheet page. That increment has its own `DEVELOPMENT_NOTES_MONITORING.md` file.
+
+
+## Service stop behavior
+
+An ordinary Service Control Manager stop reports `SERVICE_STOP_PENDING` before signaling the worker event. Active synchronization checks that event between directory entries and between backup-read/write chunks. An interrupted file transfer is discarded from its temporary sibling path, preserving the previous destination file; the current profile is marked failed with `ERROR_OPERATION_ABORTED`. Destructive pruning checks the same cancellation signal and stops at the next entry. Any entries already pruned before the stop request are not rolled back.
+
+Stop checkpoints are updated at most once every two seconds while work is progressing, and are no longer sent for every completed file while the service is running. The status structure is protected while the control handler and workers report state. Pre-shutdown synchronization remains intentionally non-cancellable: the service signals worker shutdown only after its configured shutdown save has completed. A stop request cannot interrupt a synchronous Windows filesystem operation already in progress, so elapsed stop time can still depend on the OS call currently executing.
