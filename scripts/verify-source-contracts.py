@@ -96,6 +96,8 @@ def main() -> int:
         "CLI flushes the complete temporary export before installation")
     require(export_writer.group(0), r"install_export_file\(temporary_path,\s*path",
         "CLI installs the export only after the temporary file is complete")
+    if export_writer.group(0).index("FlushFileBuffers(file)") > export_writer.group(0).index("install_export_file("):
+        raise AssertionError("CLI must flush the temporary export before installing it")
     require(export_writer.group(0), r"DeleteFileW\(temporary_path\)",
         "CLI removes abandoned temporary exports")
     if re.search(r"CreateFileW\(path,[\s\S]*?CREATE_ALWAYS", export_writer.group(0)):
