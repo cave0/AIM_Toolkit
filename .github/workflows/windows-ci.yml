@@ -60,6 +60,10 @@ jobs:
         shell: pwsh
         run: ./scripts/build-windows.ps1
 
+      - name: Exercise CLI configuration validator
+        shell: pwsh
+        run: ./scripts/test-cli-config.ps1 -CliPath ./out/windows-x64/aimtk-cli.exe
+
       - name: Verify Windows 10 x64 driver catalog and members
         shell: pwsh
         run: ./scripts/verify-driver-package.ps1
