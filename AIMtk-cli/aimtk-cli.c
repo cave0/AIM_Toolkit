@@ -229,7 +229,8 @@ static int registry_read_setting(HKEY key, LPCWSTR value_name, SETTING *setting)
         if (!set_setting(setting, field->name, field, FALSE, value, NULL)) return -1;
     } else {
         if (size < sizeof(WCHAR) || size > field->max_chars * sizeof(WCHAR) ||
-            (size % sizeof(WCHAR)) != 0 || ((WCHAR*)data)[size / sizeof(WCHAR) - 1] != 0)
+            (size % sizeof(WCHAR)) != 0 || ((WCHAR*)data)[size / sizeof(WCHAR) - 1] != 0 ||
+            wcslen((WCHAR*)data) != size / sizeof(WCHAR) - 1)
             return -1;
         if (!set_setting(setting, field->name, field, TRUE, 0, (WCHAR*)data)) return -1;
     }
@@ -1043,6 +1044,8 @@ static BOOL append_write_item(WRITE_ITEM *items, DWORD *count, LPCWSTR value_nam
     } else if (result == ERROR_FILE_NOT_FOUND) {
         item->old_exists = FALSE;
     } else {
+        free(item->new_data);
+        item->new_data = NULL;
         fwprintf(stderr, L"Cannot inspect existing registry value '%ls' (error %ld).\n", value_name, result);
         return FALSE;
     }
