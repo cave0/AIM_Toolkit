@@ -183,7 +183,7 @@ def main() -> int:
     require(service, r"static BOOL begin_disk_sync_status_update", "service opens a generation-marked synchronization status update")
     require(service, r"static BOOL end_disk_sync_status_update", "service closes synchronization status generation after all field writes")
     require(service, r"SyncGeneration", "service persists the synchronization status generation marker")
-    require(service, r"return RegSetValueExW\\(key, value_name", "service propagates registry write results to synchronization status callers")
+    require(service, r"return RegSetValueExW\(key, value_name", "service propagates registry write results to synchronization status callers")
     require(service, r"write_disk_sync_running_status", "service generation-marks the running state and resets current-run counters")
     require(service, r"recover_disk_sync_status", "service recovers incomplete generation-marked status updates")
     require(service, r"generation_odd", "service recovery detects an interrupted odd generation")
@@ -218,7 +218,8 @@ def main() -> int:
         raise AssertionError("CLI all-profile status command not found")
     require(status_all.group(0), r"read_sync_status_snapshot", "all-profile status includes synchronization state")
     require(cli_notes, r"status --all[\s\S]*?synchronization", "CLI documentation describes synchronization status output")
-    require(cli_notes, r"SyncGeneration[\\s\\S]*?snapshotConsistent", "CLI documents generation-verified synchronization snapshots")
+    if "SyncGeneration" not in cli_notes or "snapshotConsistent" not in cli_notes:
+        raise AssertionError("CLI documentation omits generation-verified synchronization snapshots")
     if "odd/even `SyncGeneration`" not in sync_notes:
         raise AssertionError("persistence notes omit generation-marked synchronization updates")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
