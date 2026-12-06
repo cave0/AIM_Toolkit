@@ -150,11 +150,14 @@ static BOOL valid_slot(WCHAR slot)
 static BOOL validate_number(LPCWSTR name, DWORD value)
 {
     if (!_wcsicmp(name, L"Unit")) return value <= 2;
+    if (!_wcsicmp(name, L"DriveSize")) return value > 0;
+    if (!_wcsicmp(name, L"Cluster")) return value <= 8;
+    if (!_wcsicmp(name, L"BlockSize")) return value >= 12 && value <= 30;
+    if (!_wcsicmp(name, L"DynMethod") || !_wcsicmp(name, L"Awealloc")) return value <= 2;
     if (!_wcsicmp(name, L"Dynamic") || !_wcsicmp(name, L"WinBoot") ||
         !_wcsicmp(name, L"TempFolder") || !_wcsicmp(name, L"QuickFormat") ||
-        !_wcsicmp(name, L"Awealloc") || !_wcsicmp(name, L"Removable") ||
-        !_wcsicmp(name, L"RDMountCurrent") || !_wcsicmp(name, L"RDUseMP") ||
-        !_wcsicmp(name, L"ShowExplorer"))
+        !_wcsicmp(name, L"Removable") || !_wcsicmp(name, L"RDMountCurrent") ||
+        !_wcsicmp(name, L"RDUseMP") || !_wcsicmp(name, L"ShowExplorer"))
         return value <= 1;
     if (!_wcsicmp(name, L"WantedDrive"))
         return value >= (DWORD)L'A' && value <= (DWORD)L'Z';
@@ -1169,7 +1172,7 @@ static void usage(void)
         L"  aimtk-cli export <file.json>\n"
         L"  aimtk-cli validate <file.json>\n"
         L"  aimtk-cli import <file.json>\n\n"
-        L"Import merges the supplied defaults/profile values into HKLM\\%s.\n"
+        L"Import merges the supplied defaults/profile values into HKLM\\%ls.\n"
         L"Unspecified settings and profiles are retained. Import requires elevation.\n"
         L"Only recognized AIM configuration fields are read or written; runtime status\n"
         L"and telemetry values are excluded. Import does not mount or unmount disks.\n",
