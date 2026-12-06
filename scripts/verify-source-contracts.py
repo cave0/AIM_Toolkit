@@ -74,6 +74,9 @@ def main() -> int:
     require(cli, r"int wmain\(int argc, WCHAR \*\*argv\)", "Unicode console CLI entry point")
     for command in ("list", "export", "validate", "import"):
         require(cli, rf'L"{command}"', f"CLI supports {command}")
+    require(cli, r"validate <file\.json> \[--json\]", "CLI documents machine-readable validation syntax")
+    require(cli, r"static BOOL validate_config_file", "CLI has a dedicated configuration validation entry point")
+    require(cli, r'\\"valid\\"', "CLI JSON validation emits a machine-readable validity field")
     require(cli, r'#define AIMTK_REG_PATH L"SOFTWARE\\\\AIM-tk"', "CLI targets only the AIM configuration registry key")
     require(cli, r"static const FIELD_DEF g_fields\[\]", "CLI uses a fixed registry-field allowlist")
     require(cli, r"#define MAX_JSON_BYTES \(1024UL \* 1024UL\)", "CLI bounds JSON input size")
@@ -93,6 +96,8 @@ def main() -> int:
         "Windows CI executes the built CLI configuration validator")
     require(cli_runtime_tests, r"& \$resolvedCli validate \$casePath",
         "CLI runtime tests invoke the built validator executable")
+    require(cli_runtime_tests, r"JSON validation success", "CLI runtime tests validate successful JSON output")
+    require(cli_runtime_tests, r"JSON validation failure", "CLI runtime tests validate failed JSON output")
     require(cli_runtime_tests, r"\$global:LASTEXITCODE = 0",
         "CLI runtime tests do not leak expected negative-case exit codes to PowerShell")
     if re.search(r"& \$resolvedCli import", cli_runtime_tests):
@@ -212,7 +217,7 @@ def main() -> int:
     require(compact_json.group(0), r"in_string", "JSON compaction preserves whitespace inside strings")
     require(compact_json.group(0), r"escaped", "JSON compaction handles escaped quotes and backslashes")
     require(cli, r"wbuf_compact_json\(&output\)[\s\S]*?wbuf_char\(&output,\s*L'\\n'\)", "each JSON Lines status record is newline terminated")
-    json_writer = re.search(r"static BOOL write_status_json_stdout\(.*?\n\}", cli, re.DOTALL)
+    json_writer = re.search(r"static BOOL write_status_json_stdout\(LPCWSTR text\)\s*\{.*?\n\}", cli, re.DOTALL)
     if json_writer is None:
         raise AssertionError("CLI UTF-8 status JSON writer not found")
     require(json_writer.group(0), r"WriteConsoleW", "CLI writes Unicode correctly to a console")

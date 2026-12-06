@@ -92,6 +92,48 @@ function Invoke-ValidationCase {
     Write-Host ("PASS: {0} (exit {1})" -f $Name, $exitCode)
 }
 
+function Invoke-ValidationJsonCase {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+        [Parameter(Mandatory = $true)]
+        [string]$Content,
+        [Parameter(Mandatory = $true)]
+        [bool]$ExpectedValid
+    )
+
+    $script:caseNumber++
+    $casePath = Join-Path $tempRoot ('json-case-{0:D2}.json' -f $script:caseNumber)
+    $stderrPath = Join-Path $tempRoot ('json-case-{0:D2}.stderr' -f $script:caseNumber)
+    [System.IO.File]::WriteAllText($casePath, $Content, $utf8NoBom)
+
+    $output = & $resolvedCli validate $casePath --json 2> $stderrPath
+    $exitCode = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    $stdoutText = ($output | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    try {
+        $result = ConvertFrom-Json -InputObject $stdoutText -ErrorAction Stop
+    } catch {
+        throw ("CLI JSON validation case '{0}' did not emit valid JSON on stdout: {1}" -f $Name, $stdoutText)
+    }
+
+    if ([bool]$result.valid -ne $ExpectedValid) {
+        throw ("CLI JSON validation case '{0}' returned valid={1}; expected {2}." -f $Name, $result.valid, $ExpectedValid)
+    }
+    if ($ExpectedValid) {
+        if ($exitCode -ne 0 -or $result.defaultSettings -ne 4 -or $result.profiles -ne 0) {
+            throw ("CLI JSON validation success summary was incorrect: exit={0}, stdout={1}" -f $exitCode, $stdoutText)
+        }
+    } else {
+        if ($exitCode -ne 1 -or (Get-Item -LiteralPath $stderrPath).Length -eq 0) {
+            throw ("CLI JSON validation failure did not preserve its diagnostic on stderr: exit={0}" -f $exitCode)
+        }
+    }
+
+    $script:passed++
+    Write-Host ("PASS: {0} (exit {1})" -f $Name, $exitCode)
+}
+
 try {
     $examplePath = Join-Path $repoRoot 'examples/aimtk-config.example.json'
     $exampleText = [System.IO.File]::ReadAllText($examplePath, $utf8NoBom)
@@ -198,6 +240,9 @@ try {
 
     $tooLarge = $valid + (' ' * (1024 * 1024 + 1))
     Invoke-ValidationCase -Name 'one-megabyte input limit' -ShouldPass $false -Content $tooLarge
+
+    Invoke-ValidationJsonCase -Name 'JSON validation success' -Content $valid -ExpectedValid $true
+    Invoke-ValidationJsonCase -Name 'JSON validation failure' -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":-1},"profiles":[]}' -ExpectedValid $false
 
     Write-Host ("CLI configuration validation passed: {0} cases." -f $script:passed)
 }
