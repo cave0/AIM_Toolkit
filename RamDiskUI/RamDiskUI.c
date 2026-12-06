@@ -1764,6 +1764,41 @@ format:
 	return 0;
 }
 
+static INT_PTR __stdcall AutoFoldersProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (Msg == WM_INITDIALOG) {
+        SendDlgItemMessageW(hDlg, ID_EDIT7, EM_LIMITTEXT,
+            AIMTK_AUTO_FOLDER_LIST_MAX_CHARS - 1, 0);
+        SetDlgItemTextW(hDlg, ID_EDIT7, auto_folders);
+        return TRUE;
+    }
+    if (Msg == WM_COMMAND && LOWORD(wParam) == IDOK) {
+        DWORD bad_line = 0;
+        WCHAR candidate[AIMTK_AUTO_FOLDER_LIST_MAX_CHARS];
+        GetDlgItemTextW(hDlg, ID_EDIT7, candidate, _countof(candidate));
+        if (!AIMTKValidateAutoFolderList(candidate,
+                AIMTK_AUTO_FOLDER_LIST_MAX_CHARS, &bad_line)) {
+            WCHAR message[160];
+            if (bad_line)
+                _snwprintf(message, _countof(message)-1,
+                    L"Invalid relative folder path on line %lu. Use paths inside the RAM disk only.", bad_line);
+            else
+                lstrcpyW(message, L"Folder list exceeds the supported length or contains invalid text.");
+            message[_countof(message)-1] = 0;
+            MessageBoxW(hDlg, message, L"AIM Toolkit", MB_ICONERROR);
+            return TRUE;
+        }
+        wcscpy(auto_folders, candidate);
+        EndDialog(hDlg, IDOK);
+        return TRUE;
+    }
+    if (Msg == WM_COMMAND && LOWORD(wParam) == IDCANCEL) {
+        EndDialog(hDlg, IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
 	DWORD mask;
@@ -1810,7 +1845,8 @@ static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				SetDlgItemText(hDlg, ID_TEXT5, t[TAB1_8]);
 				SetDlgItemText(hDlg, ID_CHECK2, t[TAB1_9]);
 				SetDlgItemText(hDlg, ID_CHECK3, t[TAB1_10]);
-				SetDlgItemText(hDlg, ID_CHECK3, L"Create TEMP/cache folders");
+				SetDlgItemText(hDlg, ID_CHECK3, L"Create startup folders");
+                SetDlgItemText(hDlg, ID_PBUTTON6, L"Configure folders...");
 				SetDlgItemText(hDlg, ID_PBUTTON4, t[TAB1_11]);
 				SetDlgItemText(hDlg, ID_TEXT1, t[MSG_0]);
 			}
