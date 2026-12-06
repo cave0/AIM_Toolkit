@@ -40,6 +40,7 @@ def main() -> int:
     workflow = read(".github/workflows/windows-ci.yml")
     package = read("scripts/package-windows.ps1")
     release_zip_verifier = read("scripts/verify-release-zip.ps1")
+    release_zip_tests = read("scripts/test-release-zip.ps1")
     cab = read("cab.txt")
     installer = read("install/config.c")
     cli_notes = read("DEVELOPMENT_NOTES_CLI.md")
@@ -294,6 +295,13 @@ def main() -> int:
     require(release_zip_verifier, r"duplicate file", "installer ZIP rejects duplicate entries")
     require(release_zip_verifier, r"SHA256", "installer ZIP entries are checked against source hashes")
     require(release_zip_verifier, r"System\.IO\.Compression\.ZipArchive", "installer ZIP is inspected without extracting files")
+    require(release_zip_tests, r"Invoke-ValidCase", "release ZIP tests include a valid archive fixture")
+    require(release_zip_tests, r"Invoke-RejectedCase", "release ZIP tests assert invalid archive rejection")
+    for case in ("modified installer payload", "missing installer payload", "unexpected extra file",
+                 "duplicate file entry", "unexpected release directory", "nested archive path",
+                 "backslash archive path"):
+        require(release_zip_tests, re.escape(case), f"release ZIP tests cover {case}")
+    require(workflow, r"test-release-zip\.ps1", "Windows CI runs release ZIP negative-case tests")
     require(cab, r"files\\aimtk-cli\.exe", "installer CAB contains CLI")
     require(installer, r"aimtk-cli\.exe", "installer installs and removes CLI")
     require(cli_notes, r"Import is a", "CLI merge behavior is documented")
