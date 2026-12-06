@@ -228,6 +228,44 @@ static BOOL create_ramdisk_subdirectory(LPCWSTR volume_root, LPCWSTR relative_pa
 	return create_directory_component(path);
 }
 
+static BOOL read_auto_folder_setting(HKEY key, LPCWSTR value_name,
+    LPWSTR buffer, SIZE_T cch_buffer)
+{
+    DWORD type = 0, bytes;
+    SIZE_T chars;
+    LONG result;
+
+    if (!key || !value_name || !buffer || !cch_buffer ||
+        cch_buffer > MAXDWORD / sizeof(WCHAR)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    bytes = (DWORD)(cch_buffer * sizeof(WCHAR));
+    result = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)buffer, &bytes);
+    if (result != ERROR_SUCCESS) {
+        SetLastError((DWORD)result);
+        return FALSE;
+    }
+
+    if (type != REG_SZ || bytes < sizeof(WCHAR) ||
+        bytes > cch_buffer * sizeof(WCHAR) || bytes % sizeof(WCHAR)) {
+        SetLastError(ERROR_INVALID_DATA);
+        return FALSE;
+    }
+
+    chars = bytes / sizeof(WCHAR);
+    /* REG_SZ must include exactly one terminal NUL. Reject truncated values
+       and embedded NULs rather than silently using a stale/partial list. */
+    if (buffer[chars - 1] != 0 || wcslen(buffer) != chars - 1 ||
+        !AIMTKValidateAutoFolderList(buffer, (DWORD)cch_buffer, NULL)) {
+        SetLastError(ERROR_INVALID_DATA);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 static BOOL create_ramdisk_standard_folders(LPCWSTR volume_root, LPCWSTR folder_list)
 {
     const WCHAR *cursor = folder_list;
@@ -2457,7 +2495,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 {
 	WCHAR cmd_line[2 * MAX_PATH + 400];
 	WCHAR drive[4];
-	DWORD exit_code, id, attrib, data_size, reg_auto_folders_type;
+	DWORD exit_code, id, attrib, data_size;
 	FS_DATA reg_fsys;
 	DWORD reg_drive_size, reg_unit, reg_dynamic, reg_wanted_drive, reg_temp_folder, reg_cluster, reg_quick_format, reg_awealloc, reg_rem, reg_sector_size;
 	DWORD reg_dyn_method, reg_clean_ratio, reg_clean_timer, reg_max_activity, reg_block_size, reg_numa_node;
@@ -2543,19 +2581,11 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 				param_reg_query_dword(L"FileSystem", (DWORD*)&reg_fsys);
 				param_reg_query_dword(L"TempFolder", &reg_temp_folder);
                 wcscpy(&key_name[2], L"AutoFolders");
-                data_size = sizeof reg_auto_folders;
-                if (RegQueryValueExW(registry_key, key_name, NULL, &reg_auto_folders_type,
-                        (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS ||
-                    reg_auto_folders_type != REG_SZ || data_size < sizeof(WCHAR) ||
-                    data_size > sizeof reg_auto_folders || data_size % sizeof(WCHAR)) {
-                    data_size = sizeof reg_auto_folders;
-                    if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, &reg_auto_folders_type,
-                            (BYTE*)reg_auto_folders, &data_size) != ERROR_SUCCESS ||
-                        reg_auto_folders_type != REG_SZ || data_size < sizeof(WCHAR) ||
-                        data_size > sizeof reg_auto_folders || data_size % sizeof(WCHAR))
-                        wcscpy(reg_auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
-                }
-                reg_auto_folders[_countof(reg_auto_folders)-1] = 0;
+                if (!read_auto_folder_setting(registry_key, key_name,
+                        reg_auto_folders, _countof(reg_auto_folders)) &&
+                    !read_auto_folder_setting(registry_key, L"AutoFolders",
+                        reg_auto_folders, _countof(reg_auto_folders)))
+                    wcscpy(reg_auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
 				param_reg_query_dword(L"Cluster", &reg_cluster);
 				wcscpy(&key_name[2], L"Label");
 				data_size = sizeof reg_label;
@@ -2814,7 +2844,9 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 	reg_query_dword(L"FileSystem", (DWORD*)&fsys);
 	if (reg_query_dword(L"WinBoot", &win_boot) == ERROR_SUCCESS) mount_current = win_boot;
 	reg_query_dword(L"TempFolder", &temp_folder);
-    { DWORD folder_bytes = sizeof auto_folders, folder_type = 0; if (RegQueryValueExW(registry_key, L"AutoFolders", NULL, &folder_type, (BYTE*)auto_folders, &folder_bytes) != ERROR_SUCCESS || folder_type != REG_SZ || folder_bytes < sizeof(WCHAR) || folder_bytes > sizeof auto_folders || folder_bytes % sizeof(WCHAR)) wcscpy(auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST); auto_folders[_countof(auto_folders)-1] = 0; }
+    if (!read_auto_folder_setting(registry_key, L"AutoFolders",
+            auto_folders, _countof(auto_folders)))
+        wcscpy(auto_folders, AIMTK_DEFAULT_AUTO_FOLDER_LIST);
 	reg_query_dword(L"Cluster", &cluster);
 	data_size = sizeof label;
 	RegQueryValueEx(registry_key, L"Label", NULL, NULL, (void*)&label, &data_size);
