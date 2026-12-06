@@ -36,6 +36,8 @@ def main() -> int:
     cli_build = read("AIMtk-cli/comp.bat")
     root_build = read("comp_all.bat")
     windows_build = read("scripts/build-windows.ps1")
+    cli_runtime_tests = read("scripts/test-cli-config.ps1")
+    workflow = read(".github/workflows/windows-ci.yml")
     package = read("scripts/package-windows.ps1")
     cab = read("cab.txt")
     installer = read("install/config.c")
@@ -87,6 +89,19 @@ def main() -> int:
     require(cli, r"if \(!_wcsicmp\(name, L\"WantedDrive\"\)\) \{", "CLI treats drive-letter default as a string in JSON")
     require(cli, r"CONFIG \*config = \(CONFIG\*\)calloc\(1, sizeof\(CONFIG\)\)", "large configuration snapshots are heap allocated")
     require(cli, r"RegFlushKey\(key\)", "CLI flushes imported registry values")
+    require(workflow, r"test-cli-config\.ps1 -CliPath ./out/windows-x64/aimtk-cli\.exe",
+        "Windows CI executes the built CLI configuration validator")
+    require(cli_runtime_tests, r"& \$resolvedCli validate \$casePath",
+        "CLI runtime tests invoke the built validator executable")
+    require(cli_runtime_tests, r"\$global:LASTEXITCODE = 0",
+        "CLI runtime tests do not leak expected negative-case exit codes to PowerShell")
+    if re.search(r"& \$resolvedCli import", cli_runtime_tests):
+        raise AssertionError("CLI parser smoke tests must not import or modify registry settings")
+    for case in ("malformed JSON", "duplicate setting property", "unknown root property",
+                 "unsupported format version", "numeric range violation", "uint32 overflow",
+                 "wrong setting type", "duplicate profile slot", "invalid UTF-8 bytes",
+                 "JSON nesting limit", "JSON token limit", "one-megabyte input limit"):
+        require(cli_runtime_tests, rf"Name '{re.escape(case)}'", f"CLI runtime test covers {case}")
     export_writer = re.search(r"static BOOL write_utf8_file\(.*?\n\}", cli, re.DOTALL)
     if export_writer is None:
         raise AssertionError("CLI atomic export writer not found")
