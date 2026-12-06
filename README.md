@@ -6,12 +6,15 @@ Windows x64 source tree for AIM Toolkit (Arsenal Image Mounter Toolkit), based o
 
 - `RamDyn` — dynamic RAM-disk proxy process; backing blocks are securely zeroed before explicit release to Windows.
 - `DEVELOPMENT_NOTES_SECURE_ZERO.md` — zeroization scope, failure handling, and runtime test requirements.
-- `RamDiskUI` — disk management and monitoring UI.
+- `RamDiskUI` — disk management and monitoring UI, including a live backing-allocation gauge.
+- `DEVELOPMENT_NOTES_MEMORY_GAUGE.md` — allocation gauge semantics and Windows visual test matrix.
 - `AIMtk-cli` — first-party command-line configuration listing and JSON import/export.
 - `MountImg` — image mounting UI.
 - `AIMtk-Dlg`, `AIMtk-svc`, and `install` — toolkit UI, service, and installer configuration sources.
 - `inc` — shared headers, including telemetry/control protocol version 4.
 - `DEVELOPMENT_NOTES_*.md` — implementation notes for monitoring, persistence, NUMA placement, and live resizing.
+
+The Monitoring tab's allocation gauge compares allocated backing with configured RAM-disk capacity; it does not represent resident physical RAM. See `DEVELOPMENT_NOTES_MEMORY_GAUGE.md` for metric semantics and runtime checks.
 
 Phase 4 supports online growth only for AIM-created dynamic RAM disks with one MBR partition formatted as NTFS. It does not support image-backed disks, GPT, multiple partitions, non-NTFS filesystems, or shrinking. Read `DEVELOPMENT_NOTES_PHASE4_RESIZE.md` before testing or deploying it.
 
@@ -21,7 +24,7 @@ Phase 4 supports online growth only for AIM-created dynamic RAM disks with one M
 
 `.github/workflows/windows-ci.yml` runs on pushes, pull requests, and manual dispatch. It:
 
-1. Runs source-contract tests for the shared telemetry ABI and resize control path.
+1. Runs source-contract tests for the shared telemetry ABI, monitoring allocation gauge, and resize control path.
 2. Installs the MSYS2 **MINGW64** toolchain, which targets 64-bit Windows and links against the MSVCRT runtime.
 3. Builds all seven toolkit executables and verifies that they are x64 PE files.
 4. Verifies the Win10 x64 driver catalog and checks that the catalog covers the supplied INF and driver payload.
