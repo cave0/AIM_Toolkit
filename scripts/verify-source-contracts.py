@@ -479,7 +479,7 @@ def main() -> int:
     require(ui, r"EM_LIMITTEXT", "folder editor enforces bounded input")
     require(ui, r"ID_PBUTTON6", "folder editor is reachable from the configuration UI")
     require(ui, r"RegSetValueExW\(registry_key, L\"AutoFolders\"", "UI persists the global folder list")
-    require(ui, r"RegQueryValueExW\(registry_key, key_name[\s\S]*?AutoFolders", "startup reads the per-profile folder list")
+    require(ui, r"read_auto_folder_setting\(registry_key, key_name,[\s\S]*?reg_auto_folders", "startup reads the per-profile folder list with validated registry access")
     require(ui, r"wcscmp\(list\[i\], L\"AutoFolders\"\)", "profile copy persists custom folder lists")
     require(cli, r'L"AutoFolders", REG_SZ, AIMTK_AUTO_FOLDER_LIST_MAX_CHARS', "CLI imports and exports AutoFolders")
     require(cli, r"AIMTKValidateAutoFolderList", "CLI validates custom folder paths")
