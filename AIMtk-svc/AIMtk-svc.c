@@ -484,7 +484,7 @@ static BOOL copy_file(BOOL is_directory)
 	} else if (!error_reported) {
 		set_sync_error(error ? error : ERROR_GEN_FAILURE);
 		error_reported = TRUE;
-}
+	}
 
 cleanup:
 	if (dest_handle != INVALID_HANDLE_VALUE) CloseHandle(dest_handle);
