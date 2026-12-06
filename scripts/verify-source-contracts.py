@@ -99,7 +99,13 @@ def main() -> int:
         raise AssertionError("CLI parser smoke tests must not import or modify registry settings")
     for case in ("malformed JSON", "duplicate setting property", "unknown root property",
                  "unsupported format version", "numeric range violation", "uint32 overflow",
-                 "wrong setting type", "duplicate profile slot", "invalid UTF-8 bytes",
+                 "wrong setting type", "all numeric lower boundaries", "all numeric upper boundaries",
+                 "escaped Unicode surrogate pair", "file-system value", "NUMA sentinel",
+                 "maximum Label length", "Label over limit", "maximum SyncExcluded length",
+                 "SyncExcluded over limit", "maximum RDMountPoint length", "RDMountPoint over limit",
+                 "invalid Unit=3", "invalid BlockSize=11", "invalid FileSystem=512",
+                 "fractional setting value rejected", "boolean setting value rejected",
+                 "WantedDrive lowercase rejected", "duplicate profile slot", "invalid UTF-8 bytes",
                  "JSON nesting limit", "JSON token limit", "one-megabyte input limit"):
         require(cli_runtime_tests, rf"Name '{re.escape(case)}'", f"CLI runtime test covers {case}")
     export_writer = re.search(r"static BOOL write_utf8_file\(.*?\n\}", cli, re.DOTALL)
