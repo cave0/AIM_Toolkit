@@ -178,6 +178,8 @@ try {
     Invoke-ValidationCase -Name 'numeric range violation' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":0},"profiles":[]}'
     Invoke-ValidationCase -Name 'uint32 overflow' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":4294967296},"profiles":[]}'
     Invoke-ValidationCase -Name 'wrong setting type' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":"64"},"profiles":[]}'
+    Invoke-ValidationCase -Name 'leading zero integer rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":01},"profiles":[]}'
+    Invoke-ValidationCase -Name 'negative integer rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":-1},"profiles":[]}'
     Invoke-ValidationCase -Name 'fractional setting value rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":1.5},"profiles":[]}'
     Invoke-ValidationCase -Name 'boolean setting value rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":true},"profiles":[]}'
     Invoke-ValidationCase -Name 'WantedDrive lowercase rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"WantedDrive":"r"},"profiles":[]}'
