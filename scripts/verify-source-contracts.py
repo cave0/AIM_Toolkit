@@ -93,11 +93,13 @@ def main() -> int:
         for slot in example_slots
     ):
         raise AssertionError("CLI example profile slots are invalid or duplicated")
-    installer_files = re.search(r"static WCHAR \*file_list\\[\\] = \\{([^}]*)\\};", installer)
+    installer_files = re.search(r"static WCHAR \*file_list\[\] = \{([^}]*)\};", installer)
     if installer_files is None:
         raise AssertionError("installer file list declaration not found")
     installer_members = installer_files.group(1)
-    if not (installer_members.find('L"aimtk-cli.exe"') < installer_members.find('L"config.exe"')):
+    cli_index = installer_members.find('L"aimtk-cli.exe"')
+    config_index = installer_members.find('L"config.exe"')
+    if cli_index < 0 or config_index < 0 or cli_index >= config_index:
         raise AssertionError("aimtk-cli.exe must precede config.exe so uninstall does not delete the running installer")
 
     require(cli, r"RegQueryValueExW", "CLI snapshots existing registry values before import")
