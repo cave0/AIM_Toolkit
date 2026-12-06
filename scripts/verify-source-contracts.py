@@ -219,7 +219,8 @@ def main() -> int:
     require(status_all.group(0), r"read_sync_status_snapshot", "all-profile status includes synchronization state")
     require(cli_notes, r"status --all[\s\S]*?synchronization", "CLI documentation describes synchronization status output")
     require(cli_notes, r"SyncGeneration[\\s\\S]*?snapshotConsistent", "CLI documents generation-verified synchronization snapshots")
-    require(sync_notes, r"odd/even `SyncGeneration`", "persistence notes document generation-marked synchronization updates")
+    if "odd/even `SyncGeneration`" not in sync_notes:
+        raise AssertionError("persistence notes omit generation-marked synchronization updates")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
     require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
     require(root_build, r"cd \.\.\\AIMtk-cli[\s\S]*?call comp\.bat -", "local build includes CLI")
