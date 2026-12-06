@@ -1322,8 +1322,33 @@ cleanup:
     return result;
 }
 
+static void wbuf_compact_json(WBUF *buffer)
+{
+    size_t read_index, write_index = 0;
+    BOOL in_string = FALSE, escaped = FALSE;
+    if (!buffer || !buffer->data) return;
+
+    for (read_index = 0; read_index < buffer->length; ++read_index) {
+        WCHAR ch = buffer->data[read_index];
+        if (in_string) {
+            buffer->data[write_index++] = ch;
+            if (escaped) escaped = FALSE;
+            else if (ch == L'\\') escaped = TRUE;
+            else if (ch == L'"') in_string = FALSE;
+        } else if (ch == L'"') {
+            in_string = TRUE;
+            buffer->data[write_index++] = ch;
+        } else if (ch != L' ' && ch != L'\t' && ch != L'\r' && ch != L'\n') {
+            buffer->data[write_index++] = ch;
+        }
+    }
+
+    buffer->length = write_index;
+    buffer->data[write_index] = 0;
+}
+
 static BOOL print_live_status_json(LPCWSTR mount_point,
-    const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms)
+    const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms, BOOL compact)
 {
     WBUF output = {0};
     ULONGLONG system_available = snapshot->system_available_bytes;
@@ -1392,6 +1417,7 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
     else wbuf_text(&output, L"null");
     wbuf_text(&output, L"\n}\n");
 
+    if (compact) wbuf_compact_json(&output);
     if (output.failed || !output.data) {
         fwprintf(stderr, L"Out of memory while building telemetry JSON.\n");
         free(output.data);
@@ -1478,7 +1504,7 @@ static BOOL status_command(LPCWSTR mount_point, BOOL json_output)
     now = GetTickCount64();
     age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
     return json_output ?
-        print_live_status_json(mount_point, &snapshot, age_ms) :
+        print_live_status_json(mount_point, &snapshot, age_ms, FALSE) :
         print_live_status_human(mount_point, &snapshot, age_ms);
 }
 
@@ -1522,6 +1548,7 @@ static BOOL print_unavailable_status_json(LPCWSTR mount_point, DWORD error)
     wbuf_text(&output, L",\n  \"telemetryAvailable\": false,\n  \"windowsError\": ");
     wbuf_number(&output, error);
     wbuf_text(&output, L"\n}\n");
+    wbuf_compact_json(&output);
     if (output.failed || !output.data) {
         free(output.data);
         fwprintf(stderr, L"Out of memory while building unavailable status JSON.\n");
@@ -1590,7 +1617,7 @@ static BOOL status_all_command(BOOL json_lines)
         now = GetTickCount64();
         age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
         if (json_lines) {
-            if (!print_live_status_json(mount_point, &snapshot, age_ms))
+            if (!print_live_status_json(mount_point, &snapshot, age_ms, TRUE))
                 output_ok = FALSE;
         } else {
             wprintf(L"Profile [%lc]\n", profile->slot);
