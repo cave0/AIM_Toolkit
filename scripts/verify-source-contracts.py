@@ -29,6 +29,7 @@ def main() -> int:
     manifest = read("RamDiskUI/manifest")
     notes = read("DEVELOPMENT_NOTES_PHASE4_RESIZE.md")
     sync_notes = read("DEVELOPMENT_NOTES_PERSISTENCE.md")
+    secure_zero_notes = read("DEVELOPMENT_NOTES_SECURE_ZERO.md")
     cli = read("AIMtk-cli/aimtk-cli.c")
     cli_build = read("AIMtk-cli/comp.bat")
     root_build = read("comp_all.bat")
@@ -131,6 +132,41 @@ def main() -> int:
     require(ui, r"ID_MON_MAX_READ", "UI displays maximum lifetime read throughput")
     require(ui, r"ID_MON_MAX_WRITE", "UI displays maximum lifetime write throughput")
     require(ui, r"snapshot\.resize_status\s*!=\s*AIMTK_RESIZE_STATUS_PARTIAL", "partial resize disables further growth")
+    virtual_release = re.search(
+        r"static void free_virtual_block\(void \*base\)(.*?)\n\}",
+        ramdyn,
+        re.DOTALL,
+    )
+    if virtual_release is None:
+        raise AssertionError("virtual backing release helper not found")
+    require(virtual_release.group(1), r"SecureZeroMemory\(base,\s*mem_block_size\)", "virtual backing block is securely cleared")
+    require(
+        virtual_release.group(1),
+        r"SecureZeroMemory\(base,\s*mem_block_size\)[\s\S]*?VirtualFree\([\s\S]*?NtFreeVirtualMemory\(",
+        "virtual backing block is cleared before the allocator release calls",
+    )
+    awe_release = re.search(
+        r"static BOOL awe_free_pages\(ULONG_PTR \*page_count,\s*ULONG_PTR \*pfn_ptr\)(.*?)\n\}",
+        ramdyn,
+        re.DOTALL,
+    )
+    if awe_release is None:
+        raise AssertionError("AWE backing release helper not found")
+    require(
+        awe_release.group(1),
+        r"awe_map_pages\(requested_pages,\s*pfn_ptr\)[\s\S]*?SecureZeroMemory\(virtual_mem_ptr,\s*bytes_to_zero\)[\s\S]*?MapUserPhysicalPages\(virtual_mem_ptr,\s*requested_pages,\s*NULL\)[\s\S]*?FreeUserPhysicalPages\(",
+        "AWE pages are cleared while mapped, unmapped, and only then freed",
+    )
+    require(
+        awe_release.group(1),
+        r"\*page_count > \(ULONG_PTR\)\(mem_block_size / sys\.dwPageSize\)",
+        "AWE zeroization is bounded to the reserved mapping window",
+    )
+    if len(re.findall(r"FreeUserPhysicalPages\s*\(", ramdyn)) != 1:
+        raise AssertionError("all AWE page releases must use the secure-zero helper")
+    require(secure_zero_notes, r"does not claim to wipe", "secure-zero limitations are documented")
+    require(secure_zero_notes, r"full-block UNMAP", "virtual and AWE runtime wipe tests are documented")
+
     require(ramdyn, r"static BOOL mem_write\s*\(", "write handler reports allocation failure")
     require(ramdyn, r"static BOOL AWE_mem_read\s*\(", "AWE read handler reports mapping failure")
     require(ramdyn, r"static BOOL AWE_mem_write\s*\(", "AWE write handler reports mapping/allocation failure")

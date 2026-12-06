@@ -225,9 +225,35 @@ static BOOL awe_map_pages(ULONG_PTR page_count, ULONG_PTR *pfn_ptr)
 
 static BOOL awe_free_pages(ULONG_PTR *page_count, ULONG_PTR *pfn_ptr)
 {
-    ULONG_PTR requested_pages = *page_count;
+    ULONG_PTR requested_pages;
     DWORD error;
+    SIZE_T bytes_to_zero;
 
+    if (!page_count || !pfn_ptr || !*page_count || !virtual_mem_ptr ||
+        !sys.dwPageSize || !mem_block_size ||
+        *page_count > (ULONG_PTR)(mem_block_size / sys.dwPageSize) ||
+        *page_count > ((SIZE_T)-1) / sys.dwPageSize) {
+        awe_mark_failed();
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    requested_pages = *page_count;
+
+    /* AWE pages may contain disk data. Clear them while mapped, then unmap
+       before returning the physical frames to the system allocator. */
+    if (!awe_map_pages(requested_pages, pfn_ptr))
+        return FALSE;
+    bytes_to_zero = (SIZE_T)requested_pages * sys.dwPageSize;
+    SecureZeroMemory(virtual_mem_ptr, bytes_to_zero);
+
+    if (!MapUserPhysicalPages(virtual_mem_ptr, requested_pages, NULL)) {
+        error = GetLastError();
+        awe_mark_failed();
+        SetLastError(error ? error : ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+
+    *page_count = requested_pages;
     if (!FreeUserPhysicalPages(current_process, page_count, pfn_ptr)) {
         error = GetLastError();
         awe_mark_failed();
@@ -289,6 +315,10 @@ static void *allocate_virtual_block(SIZE_T size)
 
 static void free_virtual_block(void *base)
 {
+    if (!base) return;
+
+    /* Wipe the complete backing block before releasing it to Windows. */
+    SecureZeroMemory(base, mem_block_size);
 	if (numa_preferred_node != AIMTK_NUMA_NODE_DEFAULT) {
 		VirtualFree(base, 0, MEM_RELEASE);
 	} else {

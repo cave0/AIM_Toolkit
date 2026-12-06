@@ -4,7 +4,8 @@ Windows x64 source tree for AIM Toolkit (Arsenal Image Mounter Toolkit), based o
 
 ## Included components
 
-- `RamDyn` — dynamic RAM-disk proxy process.
+- `RamDyn` — dynamic RAM-disk proxy process; backing blocks are securely zeroed before explicit release to Windows.
+- `DEVELOPMENT_NOTES_SECURE_ZERO.md` — zeroization scope, failure handling, and runtime test requirements.
 - `RamDiskUI` — disk management and monitoring UI.
 - `AIMtk-cli` — first-party command-line configuration listing and JSON import/export.
 - `MountImg` — image mounting UI.
