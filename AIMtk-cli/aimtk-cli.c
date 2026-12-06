@@ -1036,6 +1036,12 @@ static BOOL append_write_item(WRITE_ITEM *items, DWORD *count, LPCWSTR value_nam
 
     result = RegQueryValueExW(key, value_name, NULL, &old_type, NULL, &old_size);
     if (result == ERROR_SUCCESS) {
+        if (old_size > MAX_STRING_CHARS * sizeof(WCHAR)) {
+            free(item->new_data);
+            item->new_data = NULL;
+            fwprintf(stderr, L"Existing registry value '%ls' is too large to back up safely.\n", value_name);
+            return FALSE;
+        }
         item->old_data = (BYTE*)malloc(old_size ? old_size : 1);
         if (!item->old_data) { free(item->new_data); item->new_data = NULL; return FALSE; }
         item->old_size = old_size;
