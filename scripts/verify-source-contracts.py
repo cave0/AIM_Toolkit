@@ -406,6 +406,26 @@ def main() -> int:
     require(service, r"SERVICE_ACCEPT_POWEREVENT", "service accepts power notifications")
     require(service, r"case SERVICE_CONTROL_POWEREVENT:\s*if\s*\(\(dwEventType\s*==\s*PBT_APMSUSPEND\s*\|\|\s*dwEventType\s*==\s*PBT_APMRESUMECRITICAL\)[\s\S]*?SetEvent\(sleep_sync_request_event\);\s*return NO_ERROR;", "service queues pre-suspend and critical-resume work and promptly returns from HandlerEx")
     require(service, r"static DWORD WINAPI sleep_sync_thread\(LPVOID lpParam\)[\s\S]*?save_ramdisk\(\(LPVOID\)\(ULONG_PTR\)SYNC_MODE_SLEEP\)", "dedicated worker performs suspend synchronization")
+    service_main = re.search(r"static void __stdcall SvcMain\(.*?\n\}", service, re.DOTALL)
+    if service_main is None:
+        raise AssertionError("service main entry point not found")
+    service_main_source = service_main.group(0)
+    require(service_main_source, r"HANDLE periodic_thread = NULL, sleep_thread = NULL", "service worker handles are initialized before startup")
+    require(service_main_source, r"RegisterServiceCtrlHandlerEx[\s\S]*?if\s*\(!SvcStatusHandle\)", "service handles control-handler registration failure")
+    require(service_main_source, r"SERVICE_START_PENDING", "service reports start-pending before initializing workers")
+    require(service_main_source, r"if\s*\(!periodic_thread\)[\s\S]*?goto startup_failed", "service aborts startup if periodic worker creation fails")
+    require(service_main_source, r"if\s*\(!sleep_thread\)[\s\S]*?goto startup_failed", "service aborts startup if suspend worker creation fails")
+    if service_main_source.index("CreateThread(NULL, 0, periodic_sync_thread") > service_main_source.index("SvcStatus.dwCurrentState = SERVICE_RUNNING"):
+        raise AssertionError("service must start periodic worker before reporting RUNNING")
+    if service_main_source.index("CreateThread(NULL, 0, sleep_sync_thread") > service_main_source.index("SvcStatus.dwCurrentState = SERVICE_RUNNING"):
+        raise AssertionError("service must start suspend worker before reporting RUNNING")
+    require(service_main_source, r"startup_failed:[\s\S]*?SetEvent\(stop_event\)[\s\S]*?WaitForSingleObject\(periodic_thread, INFINITE\)[\s\S]*?WaitForSingleObject\(sleep_thread, INFINITE\)", "service stops and joins partially created workers after startup failure")
+    require(service_main_source, r"service_report_stopped\(startup_error\)", "service reports startup and worker-wait failures to the SCM")
+    service_entry = re.search(r"int __stdcall wWinMain\(.*?\n\}", service, re.DOTALL)
+    if service_entry is None:
+        raise AssertionError("service process entry point not found")
+    require(service_entry.group(0), r"if\s*\(!StartServiceCtrlDispatcher\(DispatchTable\)\)[\s\S]*?GetLastError\(\)", "service propagates dispatcher startup errors")
+    require(service_entry.group(0), r"svc_main_exit_code != ERROR_SUCCESS[\s\S]*?exit_code = svc_main_exit_code", "service propagates service-main initialization errors as process exit status")
     require(service, r"WaitForMultipleObjects\(2, wait_handles, FALSE, INFINITE\)", "suspend worker exits when the service stop event is signaled")
     require(service, r"WaitForSingleObject\(sleep_thread, INFINITE\)", "service joins the suspend worker before stopping")
     require(service, r"sync_deadline_tick\s*=\s*mode\s*==\s*SYNC_MODE_SLEEP\s*\?\s*GetTickCount64\(\)\s*\+\s*SYNC_SLEEP_BUDGET_MS\s*:\s*0", "suspend sync has a bounded traversal target")
