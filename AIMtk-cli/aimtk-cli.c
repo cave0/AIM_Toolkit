@@ -28,7 +28,7 @@
 #define MAX_JSON_DEPTH 64
 #define MAX_PROFILES 36
 #define MAX_FIELDS 32
-#define MAX_STRING_CHARS 512
+#define MAX_STRING_CHARS AIMTK_AUTO_FOLDER_LIST_MAX_CHARS
 #define MAX_CHANGES (MAX_PROFILES * MAX_FIELDS + MAX_FIELDS)
 #define WATCH_DEFAULT_INTERVAL_MS 1000UL
 #define WATCH_MIN_INTERVAL_MS 250UL
@@ -48,6 +48,7 @@ static const FIELD_DEF g_fields[] = {
     {L"FileSystem", REG_DWORD, 0},
     {L"WinBoot", REG_DWORD, 0},
     {L"TempFolder", REG_DWORD, 0},
+    {L"AutoFolders", REG_SZ, AIMTK_AUTO_FOLDER_LIST_MAX_CHARS},
     {L"Cluster", REG_DWORD, 0},
     {L"Label", REG_SZ, 33},
     {L"QuickFormat", REG_DWORD, 0},
@@ -218,6 +219,11 @@ static BOOL set_setting(SETTING *setting, LPCWSTR name, const FIELD_DEF *field,
         length = wcslen(string_value);
         if (length >= field->max_chars || length >= _countof(setting->string_value))
             return FALSE;
+        if (!_wcsicmp(name, L"AutoFolders") &&
+            !AIMTKValidateAutoFolderList(string_value, AIMTK_AUTO_FOLDER_LIST_MAX_CHARS, NULL)) {
+            fwprintf(stderr, L"Field 'AutoFolders' must contain only safe relative folder paths, one per line.\\n");
+            return FALSE;
+        }
         wcscpy(setting->string_value, string_value);
     }
     return TRUE;
