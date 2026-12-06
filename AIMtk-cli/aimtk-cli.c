@@ -1703,6 +1703,7 @@ int wmain(int argc, WCHAR **argv)
         result = list_config();
     } else if (!_wcsicmp(argv[1], L"status")) {
         BOOL json_output = FALSE;
+        if (argc < 3) { usage(); return 2; }
         if (!_wcsicmp(argv[2], L"--all")) {
             if (argc == 4 && !_wcsicmp(argv[3], L"--jsonl"))
                 json_output = TRUE;
