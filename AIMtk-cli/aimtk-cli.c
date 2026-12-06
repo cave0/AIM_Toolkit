@@ -1273,6 +1273,56 @@ static void wbuf_percent(WBUF *buffer, ULONGLONG part, ULONGLONG total)
     wbuf_text(buffer, number);
 }
 
+static BOOL write_status_json_stdout(LPCWSTR text)
+{
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD console_mode, written;
+    size_t chars;
+    int byte_count;
+    char *utf8;
+    size_t offset = 0;
+    BOOL result = FALSE;
+
+    if (!text || output == NULL || output == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    chars = wcslen(text);
+    if (GetConsoleMode(output, &console_mode)) {
+        while (offset < chars) {
+            DWORD chunk = (DWORD)((chars - offset) > 0x7FFFFFFFUL ?
+                0x7FFFFFFFUL : (chars - offset));
+            if (!WriteConsoleW(output, text + offset, chunk, &written, NULL) ||
+                !written)
+                return FALSE;
+            offset += written;
+        }
+        return TRUE;
+    }
+
+    if (chars > INT_MAX) return FALSE;
+    byte_count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        text, (int)chars, NULL, 0, NULL, NULL);
+    if (!byte_count) return FALSE;
+    utf8 = (char*)malloc((size_t)byte_count);
+    if (!utf8) return FALSE;
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+            text, (int)chars, utf8, byte_count, NULL, NULL))
+        goto cleanup;
+
+    while (offset < (size_t)byte_count) {
+        DWORD chunk = (DWORD)(((size_t)byte_count - offset) > 0xFFFFFFFFUL ?
+            0xFFFFFFFFUL : ((size_t)byte_count - offset));
+        if (!WriteFile(output, utf8 + offset, chunk, &written, NULL) || !written)
+            goto cleanup;
+        offset += written;
+    }
+    result = TRUE;
+
+cleanup:
+    free(utf8);
+    return result;
+}
+
 static BOOL print_live_status_json(LPCWSTR mount_point,
     const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms)
 {
@@ -1347,7 +1397,12 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
         free(output.data);
         return FALSE;
     }
-    wprintf(L"%ls", output.data);
+    if (!write_status_json_stdout(output.data)) {
+        fwprintf(stderr, L"Failed writing UTF-8 status JSON to standard output (Windows error %lu).\n",
+            GetLastError());
+        free(output.data);
+        return FALSE;
+    }
     free(output.data);
     return TRUE;
 }
