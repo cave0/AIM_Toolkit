@@ -175,17 +175,30 @@ def main() -> int:
     # The synchronization service stores either unprefixed values for WantedDrive
     # or <slot>_prefixed values for all other drive/folder profiles. The CLI must
     # mirror that mapping and query the registry without changing service state.
-    sync_writer = re.search(r"static void set_disk_value\(.*?\n\}", service, re.DOTALL)
+    sync_writer = re.search(r"static void make_disk_value_name\(.*?\n\}", service, re.DOTALL)
     if sync_writer is None:
-        raise AssertionError("service synchronization registry writer not found")
+        raise AssertionError("service synchronization registry value-name helper not found")
     require(sync_writer.group(0), r"disk_key == wanted_drive", "service uses unprefixed synchronization values for WantedDrive")
     require(sync_writer.group(0), r"value_name\[0\] = disk_key", "service prefixes synchronization values for other profiles")
+    require(service, r"static BOOL begin_disk_sync_status_update", "service opens a generation-marked synchronization status update")
+    require(service, r"static BOOL end_disk_sync_status_update", "service closes synchronization status generation after all field writes")
+    require(service, r"SyncGeneration", "service persists the synchronization status generation marker")
+    require(service, r"return RegSetValueExW\(key, value_name", "service propagates registry write results to synchronization status callers")
+    require(service, r"write_disk_sync_running_status", "service generation-marks the running state and resets current-run counters")
+    require(service, r"recover_disk_sync_status", "service recovers incomplete generation-marked status updates")
+    require(service, r"generation_odd", "service recovery detects an interrupted odd generation")
 
     sync_reader = re.search(r"static BOOL read_sync_status_snapshot\(.*?\n\}", cli, re.DOTALL)
     if sync_reader is None:
         raise AssertionError("CLI synchronization status reader not found")
     sync_reader_source = sync_reader.group(0)
     require(sync_reader_source, r"read_profile_sync_value", "CLI queries each synchronization registry field")
+    require(sync_reader_source, r"attempt < 8", "CLI bounds retries for unstable synchronization snapshots")
+    require(sync_reader_source, r"generation_before & 1", "CLI rejects in-progress odd synchronization generations")
+    require(sync_reader_source, r"generation_before != generation_after", "CLI verifies the generation did not change during its read")
+    require(sync_reader_source, r"snapshot->snapshot_consistent = TRUE", "CLI marks verified generation snapshots consistent")
+    require(sync_reader_source, r"snapshot->snapshot_consistent = FALSE", "CLI distinguishes legacy or unstable snapshots")
+    require(sync_reader_source, r"result == 0 && has_generation", "CLI rejects incomplete new-format status records")
     if re.search(r"RegSetValueExW|RegCreateKeyExW|RegDeleteValueW", sync_reader_source):
         raise AssertionError("CLI synchronization status reader must remain read-only")
     require(cli, r"static BOOL make_sync_registry_value_name", "CLI maps registry status names by profile slot")
@@ -196,7 +209,7 @@ def main() -> int:
                   "SyncLastDurationMs", "SyncFilesCopied", "SyncBytesCopied",
                   "SyncFilesDeleted", "SyncErrorCount", "SyncLastError"):
         require(cli, rf'L"{field}"', f"CLI reads synchronization field {field}")
-    for field in ("available", "windowsError", "status", "interrupted", "lastError",
+    for field in ("available", "snapshotConsistent", "generation", "windowsError", "status", "interrupted", "lastError",
                   "errorCount", "lastAttemptUtc", "lastSuccessUtc", "lastDurationMs",
                   "filesCopied", "bytesCopied", "filesDeleted"):
         require(cli, rf'\\"{field}\\"', f"CLI JSON synchronization object includes {field}")
@@ -205,6 +218,10 @@ def main() -> int:
         raise AssertionError("CLI all-profile status command not found")
     require(status_all.group(0), r"read_sync_status_snapshot", "all-profile status includes synchronization state")
     require(cli_notes, r"status --all[\s\S]*?synchronization", "CLI documentation describes synchronization status output")
+    if "SyncGeneration" not in cli_notes or "snapshotConsistent" not in cli_notes:
+        raise AssertionError("CLI documentation omits generation-verified synchronization snapshots")
+    if "odd/even `SyncGeneration`" not in sync_notes:
+        raise AssertionError("persistence notes omit generation-marked synchronization updates")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
     require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
     require(root_build, r"cd \.\.\\AIMtk-cli[\s\S]*?call comp\.bat -", "local build includes CLI")

@@ -127,6 +127,8 @@ static volatile LONG g_watch_stop_requested = 0;
 
 typedef struct _SYNC_STATUS_SNAPSHOT {
     BOOL available;
+    BOOL snapshot_consistent;
+    DWORD generation;
     DWORD status;
     DWORD interrupted;
     DWORD last_error;
@@ -1302,43 +1304,90 @@ static int read_profile_sync_value(HKEY key, WCHAR slot, WCHAR wanted_drive,
 static BOOL read_sync_status_snapshot(HKEY key, WCHAR slot, WCHAR wanted_drive,
     SYNC_STATUS_SNAPSHOT *snapshot)
 {
-    int result;
+    int result, attempt;
     DWORD error = ERROR_SUCCESS;
+    BOOL has_generation;
 
     if (!key || !snapshot)
         return FALSE;
-    ZeroMemory(snapshot, sizeof(*snapshot));
 
-    result = read_profile_sync_value(key, slot, wanted_drive,
-        L"SyncStatus", REG_DWORD, &snapshot->status, sizeof(snapshot->status), &error);
-    if (result < 0)
-        goto failed;
-    if (result == 0)
-        return TRUE; /* No synchronization attempt has been recorded. */
+    for (attempt = 0; attempt < 8; ++attempt) {
+        DWORD generation_before = 0, generation_after = 0;
+        ZeroMemory(snapshot, sizeof(*snapshot));
 
-    snapshot->available = TRUE;
+        result = read_profile_sync_value(key, slot, wanted_drive,
+            L"SyncGeneration", REG_DWORD, &generation_before,
+            sizeof(generation_before), &error);
+        if (result < 0)
+            goto failed;
+        has_generation = result > 0;
+        if (has_generation && (generation_before & 1))
+            continue;
+
+        snapshot->generation = generation_before;
+        result = read_profile_sync_value(key, slot, wanted_drive,
+            L"SyncStatus", REG_DWORD, &snapshot->status,
+            sizeof(snapshot->status), &error);
+        if (result < 0)
+            goto failed;
+
+        if (result == 0) {
+            if (!has_generation)
+                return TRUE; /* Legacy profile with no recorded sync. */
+        } else {
+            snapshot->available = TRUE;
 #define READ_SYNC_FIELD(suffix, value_type, member) \
     do { \
         result = read_profile_sync_value(key, slot, wanted_drive, suffix, value_type, \
             &snapshot->member, sizeof(snapshot->member), &error); \
         if (result < 0) goto failed; \
+        if (result == 0 && has_generation) { \
+            error = ERROR_INVALID_DATA; \
+            goto failed; \
+        } \
     } while (0)
 
-    READ_SYNC_FIELD(L"SyncInterrupted", REG_DWORD, interrupted);
-    READ_SYNC_FIELD(L"SyncLastError", REG_DWORD, last_error);
-    READ_SYNC_FIELD(L"SyncErrorCount", REG_DWORD, error_count);
-    READ_SYNC_FIELD(L"SyncLastAttempt", REG_QWORD, last_attempt);
-    READ_SYNC_FIELD(L"SyncLastSuccess", REG_QWORD, last_success);
-    READ_SYNC_FIELD(L"SyncLastDurationMs", REG_QWORD, last_duration_ms);
-    READ_SYNC_FIELD(L"SyncFilesCopied", REG_QWORD, files_copied);
-    READ_SYNC_FIELD(L"SyncBytesCopied", REG_QWORD, bytes_copied);
-    READ_SYNC_FIELD(L"SyncFilesDeleted", REG_QWORD, files_deleted);
+            READ_SYNC_FIELD(L"SyncInterrupted", REG_DWORD, interrupted);
+            READ_SYNC_FIELD(L"SyncLastError", REG_DWORD, last_error);
+            READ_SYNC_FIELD(L"SyncErrorCount", REG_DWORD, error_count);
+            READ_SYNC_FIELD(L"SyncLastAttempt", REG_QWORD, last_attempt);
+            READ_SYNC_FIELD(L"SyncLastDurationMs", REG_QWORD, last_duration_ms);
+            READ_SYNC_FIELD(L"SyncFilesCopied", REG_QWORD, files_copied);
+            READ_SYNC_FIELD(L"SyncBytesCopied", REG_QWORD, bytes_copied);
+            READ_SYNC_FIELD(L"SyncFilesDeleted", REG_QWORD, files_deleted);
 #undef READ_SYNC_FIELD
 
-    return TRUE;
+            /* No successful run may have occurred yet, so this one value is optional. */
+            result = read_profile_sync_value(key, slot, wanted_drive,
+                L"SyncLastSuccess", REG_QWORD, &snapshot->last_success,
+                sizeof(snapshot->last_success), &error);
+            if (result < 0)
+                goto failed;
+        }
+
+        if (!has_generation) {
+            snapshot->snapshot_consistent = FALSE; /* Pre-generation legacy record. */
+            return TRUE;
+        }
+
+        result = read_profile_sync_value(key, slot, wanted_drive,
+            L"SyncGeneration", REG_DWORD, &generation_after,
+            sizeof(generation_after), &error);
+        if (result < 0)
+            goto failed;
+        if (result == 0 || generation_before != generation_after ||
+            (generation_after & 1))
+            continue;
+
+        snapshot->snapshot_consistent = TRUE;
+        return TRUE;
+    }
+
+    error = ERROR_RETRY;
 
 failed:
     snapshot->available = FALSE;
+    snapshot->snapshot_consistent = FALSE;
     snapshot->windows_error = error ? error : ERROR_INVALID_DATA;
     return FALSE;
 }
@@ -1456,6 +1505,13 @@ static void wbuf_sync_status(WBUF *buffer, const SYNC_STATUS_SNAPSHOT *snapshot)
     BOOL available = snapshot && snapshot->available && !snapshot->windows_error;
     wbuf_text(buffer, L",\n  \"synchronization\": {\n    \"available\": ");
     wbuf_text(buffer, available ? L"true" : L"false");
+    wbuf_text(buffer, L",\n    \"snapshotConsistent\": ");
+    wbuf_text(buffer, snapshot && snapshot->snapshot_consistent ? L"true" : L"false");
+    wbuf_text(buffer, L",\n    \"generation\": ");
+    if (snapshot && snapshot->snapshot_consistent)
+        wbuf_number(buffer, snapshot->generation);
+    else
+        wbuf_text(buffer, L"null");
     wbuf_text(buffer, L",\n    \"windowsError\": ");
     if (snapshot && snapshot->windows_error)
         wbuf_number(buffer, snapshot->windows_error);
@@ -1521,6 +1577,11 @@ static void print_sync_status_human(const SYNC_STATUS_SNAPSHOT *snapshot)
         sync_status_name(snapshot->status),
         snapshot->interrupted ? L" (previous attempt interrupted)" : L"",
         snapshot->last_error, snapshot->error_count);
+    wprintf(L"  Snapshot: %ls",
+        snapshot->snapshot_consistent ? L"consistent" : L"legacy / unverified");
+    if (snapshot->snapshot_consistent)
+        wprintf(L" (generation %lu)", snapshot->generation);
+    wprintf(L"\n");
     print_sync_timestamp(L"  Last attempt (UTC)", snapshot->last_attempt);
     print_sync_timestamp(L"  Last success (UTC)", snapshot->last_success);
     wprintf(L"  Last run: %llu ms | %llu files copied | %llu bytes copied | %llu entries deleted\n",

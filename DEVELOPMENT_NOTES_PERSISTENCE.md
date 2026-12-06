@@ -69,7 +69,7 @@
 7. An orphan temporary sibling can remain after an abrupt termination. The code deliberately avoids deleting arbitrary files that merely resemble temporary files.
 8. `SyncFilesDeleted` counts deleted files and directory entries, not files alone.
 9. Existing Fast Startup limitations still apply; the original warning should be retained.
-10. The status registry writes are best-effort. The service's actual process exit code and per-file error handling are improved, but registry write failure is not a separate persistent failure channel.
+10. The service brackets each synchronization status update with an odd/even `SyncGeneration` DWORD. The CLI accepts a new-format status record only when it reads the same even generation before and after all fields; it retries changing/odd generations and reports an unstable record as unavailable. Service write helpers now propagate registry errors to the service's overall result, and an interrupted update leaves the generation odd so the next service recovery pass can mark the profile failed and close the generation. This remains best-effort: if the initial odd-marker write itself fails, no persistent marker can describe that write failure. Legacy status records without a generation marker remain readable but are reported by the CLI as unverified.
 11. The existing per-volume identity check remains in place before synchronization starts.
 
 ## Suggested Windows 10 x64 validation
