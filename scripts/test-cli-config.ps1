@@ -141,20 +141,20 @@ try {
     }
 
     foreach ($case in @(
-        @{ Field = 'Unit'; Value = 3 },
-        @{ Field = 'Cluster'; Value = 9 },
-        @{ Field = 'BlockSize'; Value = 11 },
-        @{ Field = 'BlockSize'; Value = 31 },
-        @{ Field = 'DynMethod'; Value = 3 },
-        @{ Field = 'Awealloc'; Value = 3 },
-        @{ Field = 'Dynamic'; Value = 2 },
-        @{ Field = 'FileSystem'; Value = 4 },
-        @{ Field = 'FileSystem'; Value = 512 },
-        @{ Field = 'SectorSize'; Value = 1024 },
-        @{ Field = 'NumaNode'; Value = 65536 },
-        @{ Field = 'SyncInterval'; Value = 10 }
+        @{ Name = 'invalid Unit=3'; Field = 'Unit'; Value = 3 },
+        @{ Name = 'invalid Cluster=9'; Field = 'Cluster'; Value = 9 },
+        @{ Name = 'invalid BlockSize=11'; Field = 'BlockSize'; Value = 11 },
+        @{ Name = 'invalid BlockSize=31'; Field = 'BlockSize'; Value = 31 },
+        @{ Name = 'invalid DynMethod=3'; Field = 'DynMethod'; Value = 3 },
+        @{ Name = 'invalid Awealloc=3'; Field = 'Awealloc'; Value = 3 },
+        @{ Name = 'invalid Dynamic=2'; Field = 'Dynamic'; Value = 2 },
+        @{ Name = 'invalid FileSystem=4'; Field = 'FileSystem'; Value = 4 },
+        @{ Name = 'invalid FileSystem=512'; Field = 'FileSystem'; Value = 512 },
+        @{ Name = 'invalid SectorSize=1024'; Field = 'SectorSize'; Value = 1024 },
+        @{ Name = 'invalid NumaNode=65536'; Field = 'NumaNode'; Value = 65536 },
+        @{ Name = 'invalid SyncInterval=10'; Field = 'SyncInterval'; Value = 10 }
     )) {
-        Invoke-NumberValueCase -Name ("invalid {0}={1}" -f $case.Field, $case.Value) -Field $case.Field -Value ([ulong]$case.Value) -ShouldPass $false
+        Invoke-NumberValueCase -Name $case.Name -Field $case.Field -Value ([ulong]$case.Value) -ShouldPass $false
     }
 
     Invoke-StringLengthCase -Name 'maximum Label length' -Field 'Label' -Length 32 -ShouldPass $true
