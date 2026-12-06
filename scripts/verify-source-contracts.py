@@ -93,6 +93,8 @@ def main() -> int:
         "Windows CI executes the built CLI configuration validator")
     require(cli_runtime_tests, r"& \$resolvedCli validate \$casePath",
         "CLI runtime tests invoke the built validator executable")
+    require(cli_runtime_tests, r"\$global:LASTEXITCODE = 0",
+        "CLI runtime tests do not leak expected negative-case exit codes to PowerShell")
     if re.search(r"& \$resolvedCli import", cli_runtime_tests):
         raise AssertionError("CLI parser smoke tests must not import or modify registry settings")
     for case in ("malformed JSON", "duplicate setting property", "unknown root property",
