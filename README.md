@@ -28,7 +28,7 @@ Phase 4 supports online growth only for AIM-created dynamic RAM disks with one M
 2. Installs the MSYS2 **MINGW64** toolchain, which targets 64-bit Windows and links against the MSVCRT runtime.
 3. Builds all seven toolkit executables and verifies that they are x64 PE files.
 4. Verifies the Win10 x64 driver catalog and checks that the catalog covers the supplied INF and driver payload.
-5. Creates the Windows 10 x64 `files.cab` installer payload and a ZIP containing that cabinet and `install.bat`, then verifies the ZIP has exactly those two files and their SHA-256 hashes match the packaged sources. Windows CI also exercises the verifier against valid, tampered, incomplete, duplicate, extra-file, and unexpected-path fixtures.
+5. Creates the Windows 10 x64 `files.cab` installer payload, enforces its exact 19-member set (rejecting missing, extra, duplicate, or unparseable entries), and creates a ZIP containing that cabinet and `install.bat`; the ZIP is then checked for exact contents and matching SHA-256 hashes. Windows CI exercises both verifiers against valid and invalid fixtures.
 6. Publishes the executables and release package as a workflow artifact.
 
 The CI build now uses the MSYS2 MINGW64 distribution rather than downloading the original GCC-MCF archive from gcc-mcf.lhmouse.com. The hosted runner's previous download attempt received a Cloudflare challenge page. MINGW64 is selected because this project targets the MSVCRT runtime. This is not the exact original MCF-thread-model compiler distribution; a successful CI build will establish build compatibility with the selected MSVCRT toolchain, not binary equivalence to the original toolchain.
