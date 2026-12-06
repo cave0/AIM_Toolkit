@@ -454,20 +454,37 @@ def main() -> int:
     require(service, r"WaitForSingleObject\(sleep_thread, INFINITE\)", "service joins the suspend worker before stopping")
     require(service, r"sync_deadline_tick\s*=\s*mode\s*==\s*SYNC_MODE_SLEEP\s*\?\s*GetTickCount64\(\)\s*\+\s*SYNC_SLEEP_BUDGET_MS\s*:\s*0", "suspend sync has a bounded traversal target")
     require(ui, r"static BOOL create_directory_component\(LPCWSTR path\)[\s\S]*?ERROR_ALREADY_EXISTS[\s\S]*?FILE_ATTRIBUTE_REPARSE_POINT", "standard folder creation accepts only existing non-reparse directories")
-    standard_folders = re.search(r"static BOOL create_ramdisk_standard_folders\(LPCWSTR volume_root\)(.*?)\n\}", ui, re.DOTALL)
-    if standard_folders is None:
-        raise AssertionError("standard RAM-disk folder list not found")
-    for relative_path in ("Temp", r"Temp\User", r"Temp\System",
-                          "AppDataLocal_Redirects", r"AppDataLocal_Redirects\Microsoft",
-                          r"AppDataLocal_Redirects\Microsoft\EdgeCache",
-                          r"AppDataLocal_Redirects\Thinstall",
-                          r"AppDataLocal_Redirects\CrashDumps"):
-        c_string_value = relative_path.replace("\\", "\\\\")
-        require(standard_folders.group(1), re.escape(f'L"{c_string_value}"'),
-                f"standard RAM-disk folders include {relative_path}")
-    require(ui, r"if \(!mount_file && temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "interactive in-memory RAM-disk creation applies the standard folder option")
-    require(ui, r"if \(reg_temp_folder && !create_ramdisk_standard_folders\(path_vol\)\)", "Windows startup creates the standard folders for enabled in-memory profiles")
-    require(ui, r"Create TEMP/cache folders", "TEMP option label advertises standard cache-folder creation")
+    folders_header = read("inc/folders.h")
+    require(ui, r'#include "..\\\\inc\\\\folders.h"', "UI shares the folder-list validator")
+    require(folders_header, r"AIMTK_DEFAULT_AUTO_FOLDER_LIST", "default folder list is centralized")
+    for relative_path in (r"Temp\\User", r"Temp\\System",
+                          r"AppDataLocal_Redirects\\Microsoft\\EdgeCache",
+                          r"AppDataLocal_Redirects\\Thinstall",
+                          r"AppDataLocal_Redirects\\CrashDumps",
+                          r"AppDataLocal_Redirects\\DjVuImager",
+                          r"AppDataLocal_Redirects\\Lege\\djvu_temp",
+                          r"AppDataLocal_Redirects\\EBWebView\\Crashpad",
+                          r"GBE\\backup", r"GBE\\output",
+                          r"AppDataLocal_Redirects\\.Icecream Ebook Reader\\Bookshelf",
+                          r"AppDataLocal_Redirects\\.Icecream Ebook Reader\\Import"):
+        require(folders_header, re.escape(relative_path.replace("\\\\", "\\\\\\\\")),
+                f"default folder list includes {relative_path}")
+    require(folders_header, r"AIMTKValidateRelativeFolderPath", "relative path validator is shared")
+    require(folders_header, r"component_length == 2[\\s\\S]*?path\\[component_start \\+ 1\\] == L'\\.'", "folder paths reject parent traversal")
+    require(folders_header, r"AIMTKFolderComponentIsReserved", "folder paths reject reserved DOS device names")
+    require(ui, r"create_ramdisk_standard_folders\\(LPCWSTR volume_root, LPCWSTR folder_list\\)", "folder creation consumes configured list rather than a fixed array")
+    require(ui, r"create_ramdisk_subdirectory\\(volume_root, relative_path\\)", "folder creation remains idempotent and reparse-safe")
+    require(ui, r"AutoFoldersProc", "UI exposes a configurable startup folder editor")
+    require(ui, r"EM_LIMITTEXT", "folder editor enforces bounded input")
+    require(ui, r"ID_PBUTTON6", "folder editor is reachable from the configuration UI")
+    require(ui, r"RegSetValueExW\\(registry_key, L\"AutoFolders\"", "UI persists the global folder list")
+    require(ui, r"RegQueryValueExW\\(registry_key, key_name[\\s\\S]*?AutoFolders", "startup reads the per-profile folder list")
+    require(ui, r"wcscmp\\(list\\[i\\], L\"AutoFolders\"\\)", "profile copy persists custom folder lists")
+    require(cli, r'L\"AutoFolders\", REG_SZ, AIMTK_AUTO_FOLDER_LIST_MAX_CHARS', "CLI imports and exports AutoFolders")
+    require(cli, r"AIMTKValidateAutoFolderList", "CLI validates custom folder paths")
+    require(ui, r"if \\(!mount_file && temp_folder && !create_ramdisk_standard_folders\\(path_vol, auto_folders\\)\\)", "interactive in-memory RAM-disk creation applies the configured folder list")
+    require(ui, r"if \\(reg_temp_folder && !create_ramdisk_standard_folders\\(path_vol, reg_auto_folders\\)\\)", "Windows startup creates each configured profile folder")
+    require(ui, r"Create startup folders", "folder option label describes startup folder creation")
     require(ui, r"Allocation unit size:", "format-size control uses the Windows allocation-unit terminology")
     require(ui, r"static DWORD cluster = 0, quick_format = TRUE", "new profiles default to quick format for newly created RAM disks")
     require(ui, r"reg_quick_format = TRUE", "startup profiles without a saved format preference default to quick format")
