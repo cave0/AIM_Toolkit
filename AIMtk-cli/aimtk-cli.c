@@ -486,8 +486,12 @@ static BOOL write_utf8_file(LPCWSTR path, const WBUF *buffer)
 
     backslash = wcsrchr(path, L'\\');
     forwardslash = wcsrchr(path, L'/');
-    last_separator = backslash > forwardslash ? backslash : forwardslash;
+    last_separator = backslash;
+    if (!last_separator || (forwardslash && forwardslash > last_separator))
+        last_separator = forwardslash;
     prefix_chars = last_separator ? (size_t)(last_separator - path + 1) : 0;
+    if (!last_separator && path[0] && path[1] == L':')
+        prefix_chars = 2; /* Preserve drive-relative paths such as C:export.json. */
     if (prefix_chars > SIZE_MAX / sizeof(WCHAR) - 48) {
         error = ERROR_NOT_ENOUGH_MEMORY;
         goto cleanup;
