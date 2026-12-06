@@ -73,18 +73,18 @@ AIM Toolkit can create a **memory-backed RAM disk without an image file**. In th
 The **Create startup folders** option (enabled by default for new profiles) creates every path in the **Configure folders...** editor when an in-memory disk is mounted. Enter one relative path per line; nested folders are created automatically. The default list includes:
 
 ```text
-Temp\\User
-Temp\\System
-AppDataLocal_Redirects\\Microsoft\\EdgeCache
-AppDataLocal_Redirects\\Thinstall
-AppDataLocal_Redirects\\CrashDumps
-AppDataLocal_Redirects\\DjVuImager
-AppDataLocal_Redirects\\Lege\\djvu_temp
-AppDataLocal_Redirects\\EBWebView\\Crashpad
-GBE\\backup
-GBE\\output
-AppDataLocal_Redirects\\.Icecream Ebook Reader\\Bookshelf
-AppDataLocal_Redirects\\.Icecream Ebook Reader\\Import
+Temp\User
+Temp\System
+AppDataLocal_Redirects\Microsoft\EdgeCache
+AppDataLocal_Redirects\Thinstall
+AppDataLocal_Redirects\CrashDumps
+AppDataLocal_Redirects\DjVuImager
+AppDataLocal_Redirects\Lege\djvu_temp
+AppDataLocal_Redirects\EBWebView\Crashpad
+GBE\backup
+GBE\output
+AppDataLocal_Redirects\.Icecream Ebook Reader\Bookshelf
+AppDataLocal_Redirects\.Icecream Ebook Reader\Import
 ```
 
 The list is stored as the `AutoFolders` string setting, copied into drive/folder profiles, and included in CLI JSON import/export. Existing configurations without this setting use the default list. An explicitly empty list creates no folders. Paths must be relative to the RAM-disk root; absolute paths, drive prefixes, `.`/`..` traversal, reserved DOS device names, invalid Windows characters, and trailing spaces/dots are rejected. The list is bounded to 8191 characters and each path to fewer than 260 characters. Creation is idempotent and refuses to follow existing child reparse points. The checkbox disables folder creation without deleting the saved list.
