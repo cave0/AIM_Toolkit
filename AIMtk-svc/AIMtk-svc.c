@@ -970,11 +970,14 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		// Excluded folders
 		sync_excluded = path_dest + 32768;
 		lstrcpyW(&key_name[2], L"SyncExcluded");
-		if (!load_sync_excluded_list(reg_key, key_ptr, sync_excluded,
-				SYNC_EXCLUDED_MAX_CHARS, &error) ||
-			!parse_sync_excluded_list(sync_excluded, &error)) {
-			set_sync_error(error ? error : ERROR_INVALID_DATA);
-			goto disk_finished;
+		{
+			DWORD exclusion_error = ERROR_SUCCESS;
+			if (!load_sync_excluded_list(reg_key, key_ptr, sync_excluded,
+					SYNC_EXCLUDED_MAX_CHARS, &exclusion_error) ||
+				!parse_sync_excluded_list(sync_excluded, &exclusion_error)) {
+				set_sync_error(exclusion_error ? exclusion_error : ERROR_INVALID_DATA);
+				goto disk_finished;
+			}
 		}
 		lstrcpyW(path_source, L"\\\\?\\");
 		lstrcpyW(&path_source[4], mount_point);
