@@ -53,5 +53,5 @@ The source-contract checks cover the command surface, read-only telemetry access
 
 ## Startup-created RAM-disk folders
 
-The existing \`TempFolder\` DWORD controls creation of the standard TEMP and application-cache directory tree when an in-memory RAM disk is mounted. When enabled, the starter ensures \`Temp\`, \`Temp\User\`, \`Temp\System\`, \`AppDataLocal_Redirects\Microsoft\EdgeCache\`, \`AppDataLocal_Redirects\Thinstall\`, and \`AppDataLocal_Redirects\CrashDumps\` exist. Existing directories are accepted only when they are real directories, not reparse points. This setting does not create environment-variable redirects or junctions.
+The existing `TempFolder` DWORD controls creation of the standard TEMP and application-cache directory tree when an in-memory RAM disk is mounted. When enabled, the starter ensures `Temp`, `Temp\User`, `Temp\System`, `AppDataLocal_Redirects\Microsoft\EdgeCache`, `AppDataLocal_Redirects\Thinstall`, and `AppDataLocal_Redirects\CrashDumps` exist. Existing directories are accepted only when they are real directories, not reparse points. This setting does not create environment-variable redirects or junctions.
 
