@@ -1915,7 +1915,7 @@ static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check2)
 					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP1_6];
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check3 || ((NMHDR*)lParam)->idFrom == ID_CHECK3)
-					((NMTTDISPINFO*)lParam)->lpszText = L"Creates Temp\\User, Temp\\System and AppDataLocal_Redirects cache folders.";
+					((NMTTDISPINFO*)lParam)->lpszText = L"Creates every configured relative path when the RAM disk mounts.";
 			}
 
 			if (((NMHDR*)lParam)->code == PSN_APPLY) {
