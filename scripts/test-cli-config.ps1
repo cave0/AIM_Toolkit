@@ -46,6 +46,7 @@ function Invoke-ValidationCase {
 
     $output = & $resolvedCli validate $casePath 2>&1
     $exitCode = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
     $actualPass = ($exitCode -eq 0)
     if ($actualPass -ne $ShouldPass) {
         $details = ($output | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
