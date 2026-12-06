@@ -30,6 +30,9 @@
 #define MAX_FIELDS 32
 #define MAX_STRING_CHARS 512
 #define MAX_CHANGES (MAX_PROFILES * MAX_FIELDS + MAX_FIELDS)
+#define WATCH_DEFAULT_INTERVAL_MS 1000UL
+#define WATCH_MIN_INTERVAL_MS 250UL
+#define WATCH_MAX_INTERVAL_MS 60000UL
 
 typedef struct _FIELD_DEF {
     const WCHAR *name;
@@ -119,6 +122,8 @@ typedef struct _WBUF {
     size_t capacity;
     BOOL failed;
 } WBUF;
+
+static volatile LONG g_watch_stop_requested = 0;
 
 typedef struct _SYNC_STATUS_SNAPSHOT {
     BOOL available;
@@ -1525,6 +1530,46 @@ static void print_sync_status_human(const SYNC_STATUS_SNAPSHOT *snapshot)
         (unsigned long long)snapshot->files_deleted);
 }
 
+static BOOL WINAPI watch_console_control_handler(DWORD control_type)
+{
+    if (control_type == CTRL_C_EVENT || control_type == CTRL_BREAK_EVENT) {
+        InterlockedExchange(&g_watch_stop_requested, 1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static ULONGLONG current_filetime_utc(void)
+{
+    FILETIME filetime;
+    ULARGE_INTEGER value;
+    GetSystemTimeAsFileTime(&filetime);
+    value.LowPart = filetime.dwLowDateTime;
+    value.HighPart = filetime.dwHighDateTime;
+    return value.QuadPart;
+}
+
+static BOOL parse_watch_interval(LPCWSTR text, DWORD *interval_out)
+{
+    DWORD value = 0;
+    const WCHAR *cursor;
+    if (!text || !text[0] || !interval_out)
+        return FALSE;
+    for (cursor = text; *cursor; ++cursor) {
+        DWORD digit;
+        if (*cursor < L'0' || *cursor > L'9')
+            return FALSE;
+        digit = (DWORD)(*cursor - L'0');
+        if (value > (WATCH_MAX_INTERVAL_MS - digit) / 10)
+            return FALSE;
+        value = value * 10 + digit;
+    }
+    if (value < WATCH_MIN_INTERVAL_MS || value > WATCH_MAX_INTERVAL_MS)
+        return FALSE;
+    *interval_out = value;
+    return TRUE;
+}
+
 static BOOL write_status_json_stdout(LPCWSTR text)
 {
     HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -1601,7 +1646,8 @@ static void wbuf_compact_json(WBUF *buffer)
 
 static BOOL print_live_status_json(LPCWSTR mount_point,
     const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms,
-    BOOL compact, WCHAR profile_slot, const SYNC_STATUS_SNAPSHOT *sync_status)
+    BOOL compact, WCHAR profile_slot, const SYNC_STATUS_SNAPSHOT *sync_status,
+    ULONGLONG observed_at_utc)
 {
     WBUF output = {0};
     ULONGLONG system_available = snapshot->system_available_bytes;
@@ -1612,6 +1658,10 @@ static BOOL print_live_status_json(LPCWSTR mount_point,
 
     wbuf_text(&output, L"{\n  \"mountPoint\": ");
     wbuf_json_string(&output, mount_point);
+    if (observed_at_utc) {
+        wbuf_text(&output, L",\n  \"observedAtUtc\": ");
+        wbuf_filetime_utc(&output, observed_at_utc);
+    }
     if (profile_slot) {
         WCHAR slot_text[2] = {profile_slot, 0};
         wbuf_text(&output, L",\n  \"profileSlot\": ");
@@ -1767,8 +1817,98 @@ static BOOL status_command(LPCWSTR mount_point, BOOL json_output)
     now = GetTickCount64();
     age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
     return json_output ?
-        print_live_status_json(mount_point, &snapshot, age_ms, FALSE, 0, NULL) :
+        print_live_status_json(mount_point, &snapshot, age_ms, FALSE, 0, NULL, 0) :
         print_live_status_human(mount_point, &snapshot, age_ms);
+}
+
+static BOOL print_watch_error_json(LPCWSTR mount_point, DWORD error,
+    ULONGLONG observed_at_utc)
+{
+    WBUF output = {0};
+    wbuf_text(&output, L"{\n  \"mountPoint\": ");
+    wbuf_json_string(&output, mount_point);
+    wbuf_text(&output, L",\n  \"observedAtUtc\": ");
+    wbuf_filetime_utc(&output, observed_at_utc);
+    wbuf_text(&output, L",\n  \"telemetryAvailable\": false,\n  \"windowsError\": ");
+    wbuf_number(&output, error);
+    wbuf_text(&output, L"\n}\n");
+    wbuf_compact_json(&output);
+    wbuf_char(&output, L'\n');
+    if (output.failed || !output.data) {
+        free(output.data);
+        fwprintf(stderr, L"Out of memory while building watch JSON.\n");
+        return FALSE;
+    }
+    if (!write_status_json_stdout(output.data)) {
+        fwprintf(stderr, L"Failed writing watch JSON to standard output (Windows error %lu).\n",
+            GetLastError());
+        free(output.data);
+        return FALSE;
+    }
+    free(output.data);
+    return TRUE;
+}
+
+static BOOL watch_command(LPCWSTR mount_point, DWORD interval_ms, BOOL json_lines)
+{
+    BOOL output_ok = TRUE;
+    InterlockedExchange(&g_watch_stop_requested, 0);
+    if (!SetConsoleCtrlHandler(watch_console_control_handler, TRUE)) {
+        fwprintf(stderr, L"Cannot install Ctrl+C handler (Windows error %lu).\n",
+            GetLastError());
+        return FALSE;
+    }
+
+    while (!InterlockedCompareExchange(&g_watch_stop_requested, 0, 0)) {
+        AIMTK_RAMDISK_TELEMETRY snapshot;
+        DWORD error = ERROR_SUCCESS;
+        ULONGLONG observed_at_utc = current_filetime_utc();
+        ULONGLONG now, age_ms, deadline = GetTickCount64() + interval_ms;
+
+        if (!read_live_telemetry(mount_point, &snapshot, &error)) {
+            if (json_lines) {
+                output_ok = print_watch_error_json(mount_point, error, observed_at_utc);
+            } else {
+                WCHAR timestamp[40];
+                if (format_filetime_utc(observed_at_utc, timestamp, _countof(timestamp)))
+                    fwprintf(stderr, L"[%ls] telemetry unavailable for '%ls' (Windows error %lu).\n",
+                        timestamp, mount_point, error);
+                else
+                    fwprintf(stderr, L"Telemetry unavailable for '%ls' (Windows error %lu).\n",
+                        mount_point, error);
+            }
+        } else {
+            now = GetTickCount64();
+            age_ms = now >= snapshot.last_update_tick_ms ?
+                now - snapshot.last_update_tick_ms : 0;
+            if (json_lines) {
+                output_ok = print_live_status_json(mount_point, &snapshot, age_ms,
+                    TRUE, 0, NULL, observed_at_utc);
+            } else {
+                WCHAR timestamp[40];
+                if (format_filetime_utc(observed_at_utc, timestamp, _countof(timestamp)))
+                    wprintf(L"Sample UTC: %ls\n", timestamp);
+                print_live_status_human(mount_point, &snapshot, age_ms);
+                wprintf(L"\n");
+                fflush(stdout);
+            }
+        }
+
+        if (!output_ok || InterlockedCompareExchange(&g_watch_stop_requested, 0, 0))
+            break;
+
+        while (!InterlockedCompareExchange(&g_watch_stop_requested, 0, 0)) {
+            ULONGLONG current = GetTickCount64();
+            DWORD remaining;
+            if (current >= deadline)
+                break;
+            remaining = (DWORD)(deadline - current);
+            Sleep(remaining > 100 ? 100 : remaining);
+        }
+    }
+
+    SetConsoleCtrlHandler(watch_console_control_handler, FALSE);
+    return output_ok;
 }
 
 static BOOL profile_mount_point(const PROFILE *profile,
@@ -1914,7 +2054,7 @@ static BOOL status_all_command(BOOL json_lines)
         age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
         if (json_lines) {
             if (!print_live_status_json(mount_point, &snapshot, age_ms,
-                    TRUE, profile->slot, &sync_status))
+                    TRUE, profile->slot, &sync_status, 0))
                 output_ok = FALSE;
         } else {
             wprintf(L"Profile [%lc]\n", profile->slot);
@@ -1980,6 +2120,7 @@ static void usage(void)
         L"  aimtk-cli list\n"
         L"  aimtk-cli status <mount-point> [--json]\n"
         L"  aimtk-cli status --all [--jsonl]\n"
+        L"  aimtk-cli watch <mount-point> [--interval-ms 1000] [--jsonl]\n"
         L"  aimtk-cli export <file.json>\n"
         L"  aimtk-cli validate <file.json>\n"
         L"  aimtk-cli import <file.json>\n\n"
@@ -1988,7 +2129,8 @@ static void usage(void)
         L"Only recognized AIM configuration fields are read or written; import does not\n"
         L"mount or unmount disks. status is read-only and reports live telemetry.\n"
         L"status --all enumerates configured profiles and includes saved synchronization status;\n"
-        L"--jsonl emits one JSON object per line.\n",
+        L"--jsonl emits one JSON object per line.\n"
+        L"watch streams repeated telemetry samples until Ctrl+C; JSONL mode emits one sample per line.\n",
         AIMTK_REG_PATH);
 }
 
@@ -2016,6 +2158,29 @@ int wmain(int argc, WCHAR **argv)
             else if (argc != 3) { usage(); return 2; }
             result = status_command(argv[2], json_output);
         }
+    } else if (!_wcsicmp(argv[1], L"watch")) {
+        DWORD interval_ms = WATCH_DEFAULT_INTERVAL_MS;
+        BOOL json_lines = FALSE;
+        BOOL interval_seen = FALSE;
+        int i;
+        if (argc < 3) { usage(); return 2; }
+        for (i = 3; i < argc; ++i) {
+            if (!_wcsicmp(argv[i], L"--jsonl") && !json_lines) {
+                json_lines = TRUE;
+            } else if (!_wcsicmp(argv[i], L"--interval-ms") &&
+                !interval_seen && i + 1 < argc) {
+                if (!parse_watch_interval(argv[++i], &interval_ms)) {
+                    fwprintf(stderr, L"Watch interval must be an integer from %lu to %lu milliseconds.\n",
+                        WATCH_MIN_INTERVAL_MS, WATCH_MAX_INTERVAL_MS);
+                    return 2;
+                }
+                interval_seen = TRUE;
+            } else {
+                usage();
+                return 2;
+            }
+        }
+        result = watch_command(argv[2], interval_ms, json_lines);
     } else if (!wcscmp(argv[1], L"export")) {
         if (argc != 3) { usage(); return 2; }
         result = export_config(argv[2]);
