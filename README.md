@@ -53,12 +53,13 @@ The individual component build scripts are in each component directory.
 
 ```powershell
 .\aimtk-cli.exe list
+.\aimtk-cli.exe status R: --json
 .\aimtk-cli.exe export .\aimtk-config.json
 .\aimtk-cli.exe validate .\aimtk-config.json
 .\aimtk-cli.exe import .\aimtk-config.json
 ```
 
-The JSON file contains the `AIMToolkitConfig` format, version 1, default settings, and per-slot profiles. Drive-letter slots are `A`–`Z`; folder-mount slots are `0`–`9`. Import requires an elevated terminal, validates the complete file before writing, merges only supplied recognized configuration settings, preserves unspecified values and profiles, and rolls back earlier writes if a registry write fails. It does not mount/unmount disks and excludes runtime synchronization status and monitoring telemetry. See `DEVELOPMENT_NOTES_CLI.md` for the schema and safety semantics.
+The `status` command reads a live RAM-disk telemetry mapping without modifying disk or configuration state; use the exact drive-letter or folder mount-point path and add `--json` for machine-readable output. The JSON configuration file contains the `AIMToolkitConfig` format, version 1, default settings, and per-slot profiles. Drive-letter slots are `A`–`Z`; folder-mount slots are `0`–`9`. Import requires an elevated terminal, validates the complete file before writing, merges only supplied recognized configuration settings, preserves unspecified values and profiles, and rolls back earlier writes if a registry write fails. It does not mount/unmount disks and excludes runtime synchronization status and monitoring telemetry. See `DEVELOPMENT_NOTES_CLI.md` for the schema and safety semantics.
 
 ## Driver dependency and release layout
 

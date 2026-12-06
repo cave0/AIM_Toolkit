@@ -112,6 +112,28 @@ def main() -> int:
     require(cli, r"rolling back earlier writes", "CLI attempts rollback when a registry write fails")
     require(cli, r"RegDeleteValueW", "CLI rollback removes values that did not previously exist")
     require(cli, r"Unspecified settings and profiles are retained", "CLI import is a non-destructive merge")
+    require(cli, r'#include "..\\inc\\telemetry.h"', "CLI shares the telemetry ABI header")
+    live_reader = re.search(r"static BOOL read_live_telemetry\(.*?\n\}", cli, re.DOTALL)
+    if live_reader is None:
+        raise AssertionError("CLI live telemetry reader not found")
+    require(live_reader.group(0), r"OpenFileMappingW\(FILE_MAP_READ,\s*FALSE,\s*mapping_name\)", "CLI opens telemetry mappings read-only")
+    require(live_reader.group(0), r"CopyMemory\(snapshot,\s*\(const void\*\)view,\s*sizeof\(\*snapshot\)\)", "CLI copies the full telemetry snapshot")
+    require(live_reader.group(0), r"before\s*!=\s*after\s*\|\|\s*\(after\s*&\s*1\)", "CLI verifies a stable seqlock snapshot")
+    require(live_reader.group(0), r"snapshot->version\s*!=\s*AIMTK_TELEMETRY_VERSION", "CLI rejects incompatible telemetry versions")
+    if "FILE_MAP_WRITE" in live_reader.group(0) or "Interlocked" in live_reader.group(0):
+        raise AssertionError("CLI telemetry status reader must not write to shared state")
+    require(cli, r'_wcsicmp\(argv\[1\],\s*L"status"\)', "CLI exposes a status command")
+    require(cli, r"status <mount-point> \[--json\]", "CLI documents the status command syntax")
+    json_writer = re.search(r"static BOOL write_status_json_stdout\(.*?\n\}", cli, re.DOTALL)
+    if json_writer is None:
+        raise AssertionError("CLI UTF-8 status JSON writer not found")
+    require(json_writer.group(0), r"WriteConsoleW", "CLI writes Unicode correctly to a console")
+    require(json_writer.group(0), r"WideCharToMultiByte\(CP_UTF8", "CLI writes UTF-8 when stdout is redirected")
+    require(json_writer.group(0), r"WriteFile\(output", "CLI writes redirected JSON bytes to stdout")
+    for field in ("backingUtilizationPercent", "systemUsedPercent", "sessionReadBytes",
+                  "sessionWriteBytes", "allocationFailures", "lifetimeStatsAvailable"):
+        require(cli, rf'\\"{field}\\"', f"CLI JSON status includes {field}")
+    require(cli_notes, r"Status is read-only", "CLI documentation states status is read-only")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
     require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
     require(root_build, r"cd \.\.\\AIMtk-cli[\s\S]*?call comp\.bat -", "local build includes CLI")
