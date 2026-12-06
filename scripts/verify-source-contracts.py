@@ -217,7 +217,7 @@ def main() -> int:
     require(compact_json.group(0), r"in_string", "JSON compaction preserves whitespace inside strings")
     require(compact_json.group(0), r"escaped", "JSON compaction handles escaped quotes and backslashes")
     require(cli, r"wbuf_compact_json\(&output\)[\s\S]*?wbuf_char\(&output,\s*L'\\n'\)", "each JSON Lines status record is newline terminated")
-    json_writer = re.search(r"static BOOL write_status_json_stdout\(.*?\n\}", cli, re.DOTALL)
+    json_writer = re.search(r"static BOOL write_status_json_stdout\(LPCWSTR text\)\s*\{.*?\n\}", cli, re.DOTALL)
     if json_writer is None:
         raise AssertionError("CLI UTF-8 status JSON writer not found")
     require(json_writer.group(0), r"WriteConsoleW", "CLI writes Unicode correctly to a console")
