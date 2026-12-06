@@ -24,8 +24,9 @@ static BOOL (WINAPI *ImScsiRemoveDeviceByMountPoint)(HWND, LPCWSTR);
 
 static HANDLE stop_event = NULL;
 static HANDLE sleep_sync_request_event = NULL;
-static SERVICE_STATUS_HANDLE SvcStatusHandle;
-static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT, NO_ERROR, 0, 0, 3600000};
+static SERVICE_STATUS_HANDLE SvcStatusHandle = NULL;
+static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_STOPPED, 0, NO_ERROR, 0, 0, 0};
+static DWORD svc_main_exit_code = ERROR_SUCCESS;
 
 static WCHAR *path_source, *path_dest, *base_source, *base_dest;
 static WCHAR *excluded_list[(500 + 1) / 3 + 1] = {};
@@ -999,15 +1000,91 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 }
 
 
+static void service_report_stopped(DWORD error_code)
+{
+	SvcStatus.dwCurrentState = SERVICE_STOPPED;
+	SvcStatus.dwControlsAccepted = 0;
+	SvcStatus.dwWin32ExitCode = error_code;
+	SvcStatus.dwServiceSpecificExitCode = 0;
+	SvcStatus.dwCheckPoint = 0;
+	SvcStatus.dwWaitHint = 0;
+	if (SvcStatusHandle && !SetServiceStatus(SvcStatusHandle, &SvcStatus) && !error_code)
+		error_code = GetLastError();
+	svc_main_exit_code = error_code;
+}
+
 static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 {
-	HANDLE periodic_thread, sleep_thread;
+	HANDLE periodic_thread = NULL, sleep_thread = NULL;
+	DWORD startup_error = ERROR_SUCCESS, wait_result;
+
 	SvcStatusHandle = RegisterServiceCtrlHandlerEx(L"", HandlerEx, NULL);
-	SetServiceStatus(SvcStatusHandle, &SvcStatus);
+	if (!SvcStatusHandle) {
+		svc_main_exit_code = GetLastError();
+		if (!svc_main_exit_code) svc_main_exit_code = ERROR_GEN_FAILURE;
+		return;
+	}
+
+	SvcStatus.dwCurrentState = SERVICE_START_PENDING;
+	SvcStatus.dwControlsAccepted = 0;
+	SvcStatus.dwWin32ExitCode = NO_ERROR;
+	SvcStatus.dwCheckPoint = 1;
+	SvcStatus.dwWaitHint = 60000;
+	if (!SetServiceStatus(SvcStatusHandle, &SvcStatus)) {
+		startup_error = GetLastError();
+		if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+		goto startup_failed;
+	}
+
 	recover_interrupted_syncs();
 	periodic_thread = CreateThread(NULL, 0, periodic_sync_thread, NULL, 0, NULL);
+	if (!periodic_thread) {
+		startup_error = GetLastError();
+		if (!startup_error) startup_error = ERROR_NOT_ENOUGH_MEMORY;
+		goto startup_failed;
+	}
 	sleep_thread = CreateThread(NULL, 0, sleep_sync_thread, NULL, 0, NULL);
-	WaitForSingleObject(stop_event, INFINITE);
+	if (!sleep_thread) {
+		startup_error = GetLastError();
+		if (!startup_error) startup_error = ERROR_NOT_ENOUGH_MEMORY;
+		goto startup_failed;
+	}
+
+	SvcStatus.dwCurrentState = SERVICE_RUNNING;
+	SvcStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN |
+		SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT;
+	SvcStatus.dwWin32ExitCode = NO_ERROR;
+	SvcStatus.dwCheckPoint = 0;
+	SvcStatus.dwWaitHint = 0;
+	if (!SetServiceStatus(SvcStatusHandle, &SvcStatus)) {
+		startup_error = GetLastError();
+		if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+		goto startup_failed;
+	}
+
+	wait_result = WaitForSingleObject(stop_event, INFINITE);
+	if (wait_result != WAIT_OBJECT_0) {
+		startup_error = GetLastError();
+		if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+	}
+
+	if (periodic_thread) {
+		if (WaitForSingleObject(periodic_thread, INFINITE) != WAIT_OBJECT_0 && !startup_error)
+			startup_error = GetLastError();
+		CloseHandle(periodic_thread);
+	}
+	if (sleep_thread) {
+		if (WaitForSingleObject(sleep_thread, INFINITE) != WAIT_OBJECT_0 && !startup_error)
+			startup_error = GetLastError();
+		CloseHandle(sleep_thread);
+	}
+	service_report_stopped(startup_error);
+	return;
+
+startup_failed:
+	/* Do not advertise a partially initialized service. Stop and join any
+	   worker that did start before reporting the startup error to the SCM. */
+	if (stop_event) SetEvent(stop_event);
 	if (periodic_thread) {
 		WaitForSingleObject(periodic_thread, INFINITE);
 		CloseHandle(periodic_thread);
@@ -1016,31 +1093,39 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		WaitForSingleObject(sleep_thread, INFINITE);
 		CloseHandle(sleep_thread);
 	}
-	SvcStatus.dwCurrentState = SERVICE_STOPPED;
-	SetServiceStatus(SvcStatusHandle, &SvcStatus);
+	service_report_stopped(startup_error);
 }
-
 
 int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow)
 {
 	SERVICE_TABLE_ENTRY DispatchTable[] = {{L"", SvcMain}, {NULL, NULL}};
 	WCHAR *command_line;
-
 	DWORD exit_code = ERROR_SUCCESS;
+
 	command_line = GetCommandLine();
 	command_line += lstrlenW(command_line);
-	if (command_line - GetCommandLine() >= 4 && !lstrcmpiW(command_line - 4, L"SYNC"))
+	if (command_line - GetCommandLine() >= 4 && !lstrcmpiW(command_line - 4, L"SYNC")) {
 		exit_code = save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_MANUAL);
-	else {
+	} else {
 		stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
-		sleep_sync_request_event = CreateEvent(NULL, FALSE, FALSE, NULL);
-		if (stop_event && sleep_sync_request_event) StartServiceCtrlDispatcher(DispatchTable);
-		else {
+		if (!stop_event) {
 			exit_code = GetLastError();
-			if (stop_event) CloseHandle(stop_event);
-			if (sleep_sync_request_event) CloseHandle(sleep_sync_request_event);
+			if (!exit_code) exit_code = ERROR_GEN_FAILURE;
+		} else {
+			sleep_sync_request_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+			if (!sleep_sync_request_event) {
+				exit_code = GetLastError();
+				if (!exit_code) exit_code = ERROR_GEN_FAILURE;
+			} else if (!StartServiceCtrlDispatcher(DispatchTable)) {
+				exit_code = GetLastError();
+				if (!exit_code) exit_code = ERROR_GEN_FAILURE;
+			} else if (svc_main_exit_code != ERROR_SUCCESS) {
+				exit_code = svc_main_exit_code;
+			}
 		}
 	}
 
+	if (sleep_sync_request_event) CloseHandle(sleep_sync_request_event);
+	if (stop_event) CloseHandle(stop_event);
 	ExitProcess(exit_code);
 }
