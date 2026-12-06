@@ -71,7 +71,7 @@ static WCHAR *param_list_sync[] = {L"ImageFile", L"SyncFlags", L"SyncExcluded", 
 static WCHAR *param_list_sync_status[] = {L"SyncStatus", L"SyncInterrupted", L"SyncLastAttempt", L"SyncLastDurationMs", L"SyncFilesCopied", L"SyncBytesCopied", L"SyncFilesDeleted", L"SyncErrorCount", L"SyncLastError", L"SyncLastSuccess"};
 static FS_DATA fsys = {};
 static DWORD drive_size = 64, unit = 1, dynamic = FALSE, wanted_drive = 'R', win_boot = TRUE, temp_folder = TRUE;
-static DWORD cluster = 0, quick_format = FALSE, awealloc = FALSE, rem = FALSE, sector_size = 512, use_mount_point = 0, mount_current = FALSE, sync_flags = 0x6, volume_id;
+static DWORD cluster = 0, quick_format = TRUE, awealloc = FALSE, rem = FALSE, sector_size = 512, use_mount_point = 0, mount_current = FALSE, sync_flags = 0x6, volume_id;
 static DWORD sync_interval = 0;
 static DWORD dyn_method = 0, clean_ratio = 10, clean_timer = 10, max_activity = 10, block_size = 20, numa_node = AIMTK_NUMA_NODE_DEFAULT;
 static WCHAR label[33], mount_point[MAX_PATH] = {}, image_file[MAX_PATH + 1] = {}, run_object[MAX_PATH] = {}, sync_excluded[500];
@@ -164,6 +164,86 @@ static DWORD start_process(WCHAR *cmd, BYTE wait)
 		CloseHandle(pi.hThread);
 	}
 	return dw;
+}
+
+static BOOL create_directory_component(LPCWSTR path)
+{
+	DWORD attributes, error;
+
+	if (CreateDirectoryW(path, &sa)) return TRUE;
+	error = GetLastError();
+	if (error == ERROR_ALREADY_EXISTS) {
+		attributes = GetFileAttributesW(path);
+		if (attributes != INVALID_FILE_ATTRIBUTES &&
+			(attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+			!(attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+			return TRUE;
+		SetLastError(ERROR_CANT_ACCESS_FILE);
+		return FALSE;
+	}
+	SetLastError(error);
+	return FALSE;
+}
+
+/* volume_root is the mounted volume path, including its trailing backslash.
+   Do not walk or reject the mount-point component itself; inspect only paths
+   created inside the RAM disk. */
+static BOOL create_ramdisk_subdirectory(LPCWSTR volume_root, LPCWSTR relative_path)
+{
+	WCHAR path[MAX_PATH + 64];
+	SIZE_T root_length, relative_length;
+	WCHAR *cursor;
+
+	if (!volume_root || !relative_path || !*relative_path) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	root_length = wcslen(volume_root);
+	relative_length = wcslen(relative_path);
+	if (!root_length || volume_root[root_length - 1] != L'\\' ||
+		root_length + relative_length + 1 > _countof(path)) {
+		SetLastError(ERROR_FILENAME_EXCED_RANGE);
+		return FALSE;
+	}
+	CopyMemory(path, volume_root, root_length * sizeof(WCHAR));
+	CopyMemory(path + root_length, relative_path, (relative_length + 1) * sizeof(WCHAR));
+
+	cursor = path + root_length;
+	for (; *cursor; cursor++) {
+		if (*cursor == L'\\') {
+			WCHAR saved = *cursor;
+			DWORD error;
+			*cursor = 0;
+			if (!create_directory_component(path)) {
+				error = GetLastError();
+				*cursor = saved;
+				SetLastError(error);
+				return FALSE;
+			}
+			*cursor = saved;
+		}
+	}
+	return create_directory_component(path);
+}
+
+static BOOL create_ramdisk_standard_folders(LPCWSTR volume_root)
+{
+	static LPCWSTR directories[] = {
+		L"Temp",
+		L"Temp\\User",
+		L"Temp\\System",
+		L"AppDataLocal_Redirects",
+		L"AppDataLocal_Redirects\\Microsoft",
+		L"AppDataLocal_Redirects\\Microsoft\\EdgeCache",
+		L"AppDataLocal_Redirects\\Thinstall",
+		L"AppDataLocal_Redirects\\CrashDumps"
+	};
+	SIZE_T i;
+
+	for (i = 0; i < _countof(directories); i++)
+		if (!create_ramdisk_subdirectory(volume_root, directories[i]))
+			return FALSE;
+	return TRUE;
 }
 
 static unsigned int crc32(void *message, int size) {
@@ -1548,9 +1628,18 @@ format:
 		return 0;
 	}
 
-	// create temp folder
-	if (!mount_file && temp_folder)
-		CreateDirectory(wcscat(path_vol, L"Temp"), &sa);
+	/* Create the optional standard TEMP and application-cache tree on a
+	   freshly formatted, memory-backed RAM disk. */
+	if (!mount_file && temp_folder && !create_ramdisk_standard_folders(path_vol)) {
+		DWORD error = GetLastError();
+		_snwprintf(cmd_line, _countof(cmd_line) - 1,
+			L"Could not create the standard RAM-disk folders (Windows error %lu).", error);
+		cmd_line[_countof(cmd_line) - 1] = 0;
+		MessageBox(hwnd[0], cmd_line, L"AIM Toolkit", MB_ICONERROR);
+		notif(RGB(255, 0, 0), cmd_line);
+		apply_ok = TRUE;
+		return 0;
+	}
 
 	// copy files
 	if (mount_dir) {
@@ -1711,6 +1800,7 @@ static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				SetDlgItemText(hDlg, ID_TEXT5, t[TAB1_8]);
 				SetDlgItemText(hDlg, ID_CHECK2, t[TAB1_9]);
 				SetDlgItemText(hDlg, ID_CHECK3, t[TAB1_10]);
+				SetDlgItemText(hDlg, ID_CHECK3, L"Create TEMP/cache folders");
 				SetDlgItemText(hDlg, ID_PBUTTON4, t[TAB1_11]);
 				SetDlgItemText(hDlg, ID_TEXT1, t[MSG_0]);
 			}
@@ -1774,7 +1864,7 @@ static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check2)
 					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP1_6];
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check3 || ((NMHDR*)lParam)->idFrom == ID_CHECK3)
-					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP1_7];
+					((NMTTDISPINFO*)lParam)->lpszText = L"Creates Temp\\User, Temp\\System and AppDataLocal_Redirects cache folders.";
 			}
 
 			if (((NMHDR*)lParam)->code == PSN_APPLY) {
@@ -1889,6 +1979,7 @@ static INT_PTR __stdcall Tab2Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 			if (t[0]) {
 				SetDlgItemText(hDlg, ID_TITLE, t[TITLE]);
 				SetDlgItemText(hDlg, ID_TEXT6, t[TAB2_1]);
+				SetDlgItemText(hDlg, ID_TEXT6, L"Allocation unit size:");
 				SetDlgItemText(hDlg, ID_TEXT7, t[TAB2_2]);
 				SetDlgItemText(hDlg, ID_CHECK4, t[TAB2_3]);
 				SetDlgItemText(hDlg, ID_CHECK5, t[TAB2_4]);
@@ -1944,11 +2035,11 @@ static INT_PTR __stdcall Tab2Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 		case WM_NOTIFY:
 			if (((NMHDR*)lParam)->code == TTN_GETDISPINFO) {
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_combo3 || ((NMHDR*)lParam)->idFrom == ID_COMBO3)
-					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP2_1];
+					((NMTTDISPINFO*)lParam)->lpszText = L"Allocation unit (cluster) size passed to format.com; Default lets Windows choose.";
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_edit2 || ((NMHDR*)lParam)->idFrom == ID_EDIT2)
 					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP2_2];
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check4 || ((NMHDR*)lParam)->idFrom == ID_CHECK4)
-					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP2_3];
+					((NMTTDISPINFO*)lParam)->lpszText = L"Recommended for RAM disks: skips the full-volume scan and shortens formatting.";
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check5 || ((NMHDR*)lParam)->idFrom == ID_CHECK5)
 					((NMTTDISPINFO*)lParam)->lpszText = t[TTIP2_4];
 				if (((NMHDR*)lParam)->idFrom == (UINT_PTR)hwnd_check11)
@@ -2370,7 +2461,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		reg_temp_folder = TRUE;
 		reg_cluster = 0;
 		wcscpy(reg_label, L"RamDisk");
-		reg_quick_format = FALSE;
+		reg_quick_format = TRUE;
 		reg_awealloc = FALSE;
 		reg_rem = FALSE;
 		reg_sector_size = 512;
@@ -2570,8 +2661,11 @@ svc_format:
 				goto data_ok;
 			}
 
-			if (reg_temp_folder)
-				CreateDirectory(wcscat(path_vol, L"Temp"), &sa);
+			if (reg_temp_folder && !create_ramdisk_standard_folders(path_vol)) {
+				disp_message(L"AIMtkRD: cannot create standard TEMP/cache folders (%s)",
+					current_MP, MB_OK | MB_ICONERROR);
+				continue;
+			}
 
 			if (reg_mount_dir) {
 				PathAddBackslash(reg_image_file);
