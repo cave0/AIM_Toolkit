@@ -636,6 +636,7 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 			if (del_recurs || !source_exist || !(source_attrib & FILE_ATTRIBUTE_DIRECTORY) ||
 				(!(source_attrib & FILE_ATTRIBUTE_REPARSE_POINT) && (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
 				path_dest[index_dest + name_size - 1] = 0;
+				if (sync_abort_requested()) break;
 				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
 					set_sync_error(GetLastError());
 				if (sync_abort_requested()) break;
