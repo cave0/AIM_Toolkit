@@ -1644,7 +1644,7 @@ format:
 
 	/* Create the optional standard TEMP and application-cache tree on a
 	   freshly formatted, memory-backed RAM disk. */
-	if (!mount_file && temp_folder && !create_ramdisk_standard_folders(path_vol, reg_auto_folders)) {
+	if (!mount_file && temp_folder && !create_ramdisk_standard_folders(path_vol, auto_folders)) {
 		DWORD error = GetLastError();
 		_snwprintf(cmd_line, _countof(cmd_line) - 1,
 			L"Could not create the standard RAM-disk folders (Windows error %lu).", error);
@@ -1968,6 +1968,8 @@ static INT_PTR __stdcall Tab1Proc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lPa
 
 			if (LOWORD(wParam) == ID_PBUTTON4)
 				DialogBox(hinst, L"VAR_DLG", hwnd[0], VarProc);
+            if (LOWORD(wParam) == ID_PBUTTON6)
+                DialogBox(hinst, L"AUTO_FOLDERS_DLG", hDlg, AutoFoldersProc);
 
 			return TRUE;
 
@@ -2723,7 +2725,7 @@ svc_format:
 				goto data_ok;
 			}
 
-			if (reg_temp_folder && !create_ramdisk_standard_folders(path_vol, auto_folders)) {
+			if (reg_temp_folder && !create_ramdisk_standard_folders(path_vol, reg_auto_folders)) {
 				disp_message(L"AIMtkRD: cannot create standard TEMP/cache folders on %s",
 					current_MP);
 				continue;
