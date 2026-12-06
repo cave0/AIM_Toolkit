@@ -99,7 +99,10 @@ function Invoke-ValidationJsonCase {
         [Parameter(Mandatory = $true)]
         [string]$Content,
         [Parameter(Mandatory = $true)]
-        [bool]$ExpectedValid
+        [bool]$ExpectedValid,
+        [int]$ExpectedDefaultSettings = 0,
+        [int]$ExpectedProfiles = 0,
+        [string]$ExpectedDiagnostic
     )
 
     $script:caseNumber++
@@ -110,7 +113,13 @@ function Invoke-ValidationJsonCase {
     $output = & $resolvedCli validate $casePath --json 2> $stderrPath
     $exitCode = $LASTEXITCODE
     $global:LASTEXITCODE = 0
-    $stdoutText = ($output | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    $stdoutLines = @($output | ForEach-Object { $_.ToString() })
+    if ($stdoutLines.Count -ne 1 -or [string]::IsNullOrWhiteSpace($stdoutLines[0])) {
+        $details = $stdoutLines -join [Environment]::NewLine
+        throw ("CLI JSON validation case '{0}' must emit exactly one non-empty stdout line; got: {1}" -f $Name, $details)
+    }
+    $stdoutText = $stdoutLines[0]
+    $stderrText = [System.IO.File]::ReadAllText($stderrPath)
     try {
         $result = ConvertFrom-Json -InputObject $stdoutText -ErrorAction Stop
     } catch {
@@ -120,13 +129,30 @@ function Invoke-ValidationJsonCase {
     if ([bool]$result.valid -ne $ExpectedValid) {
         throw ("CLI JSON validation case '{0}' returned valid={1}; expected {2}." -f $Name, $result.valid, $ExpectedValid)
     }
+
+    $actualProperties = @($result.PSObject.Properties.Name | Sort-Object)
     if ($ExpectedValid) {
-        if ($exitCode -ne 0 -or $result.defaultSettings -ne 4 -or $result.profiles -ne 0) {
+        $expectedProperties = @('defaultSettings', 'profiles', 'valid')
+    } else {
+        $expectedProperties = @('valid')
+    }
+    if (($actualProperties -join ',') -cne ($expectedProperties -join ',')) {
+        throw ("CLI JSON validation case '{0}' returned unexpected properties: {1}" -f $Name, ($actualProperties -join ','))
+    }
+
+    if ($ExpectedValid) {
+        if ($exitCode -ne 0 -or
+            [int]$result.defaultSettings -ne $ExpectedDefaultSettings -or
+            [int]$result.profiles -ne $ExpectedProfiles) {
             throw ("CLI JSON validation success summary was incorrect: exit={0}, stdout={1}" -f $exitCode, $stdoutText)
         }
+        if ($stderrText.Length -ne 0) {
+            throw ("CLI JSON validation success unexpectedly wrote to stderr: {0}" -f $stderrText)
+        }
     } else {
-        if ($exitCode -ne 1 -or (Get-Item -LiteralPath $stderrPath).Length -eq 0) {
-            throw ("CLI JSON validation failure did not preserve its diagnostic on stderr: exit={0}" -f $exitCode)
+        if ($exitCode -ne 1 -or [string]::IsNullOrWhiteSpace($ExpectedDiagnostic) -or
+            $stderrText -notlike "*$ExpectedDiagnostic*") {
+            throw ("CLI JSON validation failure did not preserve its expected diagnostic on stderr: exit={0}, stderr={1}" -f $exitCode, $stderrText)
         }
     }
 
@@ -241,8 +267,10 @@ try {
     $tooLarge = $valid + (' ' * (1024 * 1024 + 1))
     Invoke-ValidationCase -Name 'one-megabyte input limit' -ShouldPass $false -Content $tooLarge
 
-    Invoke-ValidationJsonCase -Name 'JSON validation success' -Content $valid -ExpectedValid $true
-    Invoke-ValidationJsonCase -Name 'JSON validation failure' -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":-1},"profiles":[]}' -ExpectedValid $false
+    Invoke-ValidationJsonCase -Name 'JSON validation success' -Content $valid -ExpectedValid $true -ExpectedDefaultSettings 4 -ExpectedProfiles 0
+    $profileOnly = '{"format":"AIMToolkitConfig","version":1,"defaults":{},"profiles":[{"slot":"R","settings":{"DriveSize":64}}]}'
+    Invoke-ValidationJsonCase -Name 'JSON validation profile-only success' -Content $profileOnly -ExpectedValid $true -ExpectedDefaultSettings 0 -ExpectedProfiles 1
+    Invoke-ValidationJsonCase -Name 'JSON validation failure' -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":0},"profiles":[]}' -ExpectedValid $false -ExpectedDiagnostic "Field 'DriveSize' has an out-of-range value."
 
     Write-Host ("CLI configuration validation passed: {0} cases." -f $script:passed)
 }
