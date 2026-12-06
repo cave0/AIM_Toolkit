@@ -97,7 +97,11 @@ def main() -> int:
     require(cli_runtime_tests, r"& \$resolvedCli validate \$casePath",
         "CLI runtime tests invoke the built validator executable")
     require(cli_runtime_tests, r"JSON validation success", "CLI runtime tests validate successful JSON output")
+    require(cli_runtime_tests, r"JSON validation profile-only success", "CLI runtime tests validate profile-only JSON counts")
     require(cli_runtime_tests, r"JSON validation failure", "CLI runtime tests validate failed JSON output")
+    require(cli_runtime_tests, r"\$stdoutLines\.Count\s*-ne\s*1", "CLI JSON validation emits exactly one stdout line")
+    require(cli_runtime_tests, r"\$expectedProperties = if \(\$ExpectedValid\)", "CLI JSON validation enforces exact success and failure property sets")
+    require(cli_runtime_tests, r"\$stderrText -notlike", "CLI JSON validation preserves failure diagnostics on stderr")
     require(cli_runtime_tests, r"\$global:LASTEXITCODE = 0",
         "CLI runtime tests do not leak expected negative-case exit codes to PowerShell")
     if re.search(r"& \$resolvedCli import", cli_runtime_tests):
