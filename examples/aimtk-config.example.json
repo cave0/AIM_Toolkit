@@ -1,0 +1,40 @@
+{
+  "format": "AIMToolkitConfig",
+  "version": 1,
+  "defaults": {
+    "WantedDrive": "R",
+    "DriveSize": 64,
+    "Unit": 1,
+    "Dynamic": 1,
+    "FileSystem": 0,
+    "Label": "RamDisk",
+    "SectorSize": 512,
+    "Awealloc": 0,
+    "NumaNode": 4294967295
+  },
+  "profiles": [
+    {
+      "slot": "R",
+      "settings": {
+        "DriveSize": 64,
+        "Unit": 1,
+        "Dynamic": 1,
+        "FileSystem": 0,
+        "Label": "RamDisk",
+        "SectorSize": 512,
+        "Awealloc": 0,
+        "NumaNode": 4294967295
+      }
+    },
+    {
+      "slot": "0",
+      "settings": {
+        "RDMountPoint": "C:\\RamDisks\\Work",
+        "ImageFile": "D:\\Images\\Work.img",
+        "SyncFlags": 1,
+        "SyncInterval": 0,
+        "SyncExcluded": "Temp\\r\\nSystem Volume Information"
+      }
+    }
+  ]
+}
