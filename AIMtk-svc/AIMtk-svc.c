@@ -941,26 +941,51 @@ static void recover_interrupted_syncs(void)
 static DWORD WINAPI sleep_sync_thread(LPVOID lpParam)
 {
 	HANDLE wait_handles[2] = {stop_event, sleep_sync_request_event};
-	DWORD wait_result;
+	DWORD wait_result, wait_error;
 	for (;;) {
 		wait_result = WaitForMultipleObjects(2, wait_handles, FALSE, INFINITE);
-		if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_FAILED) break;
-		if (wait_result == WAIT_OBJECT_0 + 1)
+		if (wait_result == WAIT_OBJECT_0) return ERROR_SUCCESS;
+		if (wait_result == WAIT_OBJECT_0 + 1) {
 			save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+			continue;
+		}
+		wait_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE;
+		return wait_error ? wait_error : ERROR_GEN_FAILURE;
 	}
-	return 0;
 }
 
 static DWORD WINAPI periodic_sync_thread(LPVOID lpParam)
 {
-	while (!InterlockedCompareExchange(&shutdown_started, 0, 0) &&
-		WaitForSingleObject(stop_event, PERIODIC_CHECK_MS) == WAIT_TIMEOUT) {
-		if (InterlockedCompareExchange(&shutdown_started, 0, 0) ||
-			WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT) break;
+	DWORD wait_result, wait_error;
+	for (;;) {
+		/* During shutdown, stay alive but idle until the shutdown sync signals stop_event. */
+		if (InterlockedCompareExchange(&shutdown_started, 0, 0)) {
+			wait_result = WaitForSingleObject(stop_event, INFINITE);
+			if (wait_result == WAIT_OBJECT_0) return ERROR_SUCCESS;
+			wait_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE;
+			return wait_error ? wait_error : ERROR_GEN_FAILURE;
+		}
+
+		wait_result = WaitForSingleObject(stop_event, PERIODIC_CHECK_MS);
+		if (wait_result == WAIT_OBJECT_0) return ERROR_SUCCESS;
+		if (wait_result == WAIT_FAILED) {
+			wait_error = GetLastError();
+			return wait_error ? wait_error : ERROR_GEN_FAILURE;
+		}
+		if (wait_result != WAIT_TIMEOUT) return ERROR_GEN_FAILURE;
+		if (InterlockedCompareExchange(&shutdown_started, 0, 0)) continue;
+
+		wait_result = WaitForSingleObject(stop_event, 0);
+		if (wait_result == WAIT_OBJECT_0) return ERROR_SUCCESS;
+		if (wait_result == WAIT_FAILED) {
+			wait_error = GetLastError();
+			return wait_error ? wait_error : ERROR_GEN_FAILURE;
+		}
+		if (wait_result != WAIT_TIMEOUT) return ERROR_GEN_FAILURE;
+
 		recover_interrupted_syncs();
 		save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_PERIODIC);
 	}
-	return 0;
 }
 
 
@@ -1016,7 +1041,8 @@ static void service_report_stopped(DWORD error_code)
 static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 {
 	HANDLE periodic_thread = NULL, sleep_thread = NULL;
-	DWORD startup_error = ERROR_SUCCESS, wait_result;
+	HANDLE worker_wait_handles[3], failed_thread = NULL;
+	DWORD startup_error = ERROR_SUCCESS, wait_result, stop_result, worker_exit_code;
 
 	SvcStatusHandle = RegisterServiceCtrlHandlerEx(L"", HandlerEx, NULL);
 	if (!SvcStatusHandle) {
@@ -1062,20 +1088,58 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		goto startup_failed;
 	}
 
-	wait_result = WaitForSingleObject(stop_event, INFINITE);
-	if (wait_result != WAIT_OBJECT_0) {
-		startup_error = GetLastError();
+	worker_wait_handles[0] = stop_event;
+	worker_wait_handles[1] = periodic_thread;
+	worker_wait_handles[2] = sleep_thread;
+	wait_result = WaitForMultipleObjects(3, worker_wait_handles, FALSE, INFINITE);
+	if (wait_result == WAIT_OBJECT_0 + 1)
+		failed_thread = periodic_thread;
+	else if (wait_result == WAIT_OBJECT_0 + 2)
+		failed_thread = sleep_thread;
+	else if (wait_result != WAIT_OBJECT_0) {
+		startup_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE;
 		if (!startup_error) startup_error = ERROR_GEN_FAILURE;
 	}
 
+	/* A stop request can race with a worker becoming signaled. Prefer the
+	   explicit stop event; otherwise treat an exited worker as service failure. */
+	if (failed_thread) {
+		stop_result = WaitForSingleObject(stop_event, 0);
+		if (stop_result == WAIT_TIMEOUT) {
+			if (!GetExitCodeThread(failed_thread, &worker_exit_code)) {
+				startup_error = GetLastError();
+				if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+			} else {
+				startup_error = worker_exit_code ? worker_exit_code : ERROR_SERVICE_NOT_ACTIVE;
+			}
+		} else if (stop_result != WAIT_OBJECT_0) {
+			startup_error = stop_result == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE;
+			if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+		}
+	}
+
+	if (startup_error) {
+		/* Wake the surviving worker and make the SCM aware that the service is stopping. */
+		SvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
+		SvcStatus.dwControlsAccepted = 0;
+		SvcStatus.dwCheckPoint = 1;
+		SvcStatus.dwWaitHint = 30000;
+		SetServiceStatus(SvcStatusHandle, &SvcStatus);
+		SetEvent(stop_event);
+	}
+
 	if (periodic_thread) {
-		if (WaitForSingleObject(periodic_thread, INFINITE) != WAIT_OBJECT_0 && !startup_error)
+		if (WaitForSingleObject(periodic_thread, INFINITE) != WAIT_OBJECT_0 && !startup_error) {
 			startup_error = GetLastError();
+			if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+		}
 		CloseHandle(periodic_thread);
 	}
 	if (sleep_thread) {
-		if (WaitForSingleObject(sleep_thread, INFINITE) != WAIT_OBJECT_0 && !startup_error)
+		if (WaitForSingleObject(sleep_thread, INFINITE) != WAIT_OBJECT_0 && !startup_error) {
 			startup_error = GetLastError();
+			if (!startup_error) startup_error = ERROR_GEN_FAILURE;
+		}
 		CloseHandle(sleep_thread);
 	}
 	service_report_stopped(startup_error);
