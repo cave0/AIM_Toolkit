@@ -425,7 +425,7 @@ def main() -> int:
     require(excluded_reader.group(0), r"result == ERROR_FILE_NOT_FOUND[\s\S]*?return TRUE", "missing SyncExcluded value means an empty exclusion list")
     require(excluded_reader.group(0), r"type != REG_SZ", "service rejects non-string SyncExcluded registry values")
     require(excluded_reader.group(0), r"bytes < sizeof\(WCHAR\)[\s\S]*?bytes > cch_buffer \* sizeof\(WCHAR\)[\s\S]*?bytes % sizeof\(WCHAR\)", "service bounds and aligns SyncExcluded registry data")
-    require(excluded_reader.group(0), r"buffer\[chars - 1\] != 0[\s\S]*?wcslen\(buffer\) != chars - 1", "service requires a complete REG_SZ without embedded NULs")
+    require(excluded_reader.group(0), r"buffer\[chars - 1\] != 0[\s\S]*?lstrlenW\(buffer\) != chars - 1", "service requires a complete REG_SZ without embedded NULs")
     require(excluded_parser.group(0), r"\*cursor != L'\\r'", "service parser recognizes CR separators")
     require(excluded_parser.group(0), r"\*cursor != L'\\n'", "service parser recognizes LF separators")
     require(excluded_parser.group(0), r"excluded_list\[count\+\+\] = line_start", "service retains every nonempty exclusion line")
