@@ -110,6 +110,7 @@ def main() -> int:
                  "invalid FileSystem=4", "invalid FileSystem=512", "invalid SectorSize=1024",
                  "invalid NumaNode=65536", "invalid SyncInterval=10",
                  "fractional setting value rejected", "boolean setting value rejected",
+                 "leading zero integer rejected", "negative integer rejected",
                  "WantedDrive lowercase rejected", "duplicate profile slot", "invalid UTF-8 bytes",
                  "JSON nesting limit", "JSON token limit", "one-megabyte input limit"):
         require(cli_runtime_tests, rf"Name '{re.escape(case)}'", f"CLI runtime test covers {case}")
