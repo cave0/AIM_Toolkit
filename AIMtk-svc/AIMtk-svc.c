@@ -306,7 +306,7 @@ static BOOL load_sync_excluded_list(HKEY key, LPCWSTR value_name, LPWSTR buffer,
 		return FALSE;
 	}
 	chars = bytes / sizeof(WCHAR);
-	if (buffer[chars - 1] != 0 || wcslen(buffer) != chars - 1) {
+	if (buffer[chars - 1] != 0 || lstrlenW(buffer) != chars - 1) {
 		if (error_out) *error_out = ERROR_INVALID_DATA;
 		return FALSE;
 	}
