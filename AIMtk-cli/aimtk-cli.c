@@ -1310,8 +1310,7 @@ static BOOL write_status_json_stdout(LPCWSTR text)
         goto cleanup;
 
     while (offset < (size_t)byte_count) {
-        DWORD chunk = (DWORD)(((size_t)byte_count - offset) > 0xFFFFFFFFUL ?
-            0xFFFFFFFFUL : ((size_t)byte_count - offset));
+        DWORD chunk = (DWORD)((size_t)byte_count - offset);
         if (!WriteFile(output, utf8 + offset, chunk, &written, NULL) || !written)
             goto cleanup;
         offset += written;
