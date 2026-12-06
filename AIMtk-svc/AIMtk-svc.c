@@ -27,6 +27,7 @@ static HANDLE sleep_sync_request_event = NULL;
 static SERVICE_STATUS_HANDLE SvcStatusHandle = NULL;
 static SERVICE_STATUS SvcStatus = {SERVICE_WIN32_OWN_PROCESS, SERVICE_STOPPED, 0, NO_ERROR, 0, 0, 0};
 static DWORD svc_main_exit_code = ERROR_SUCCESS;
+static volatile LONG shutdown_sync_exit_code = ERROR_SUCCESS;
 
 static WCHAR *path_source, *path_dest, *base_source, *base_dest;
 static WCHAR *excluded_list[(500 + 1) / 3 + 1] = {};
@@ -598,7 +599,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	mutex = CreateMutexW(NULL, FALSE, L"Global\\AIMtkSyncMutex");
 	if (!mutex) {
 		overall_error = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
-		if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+		
 		return overall_error;
 	}
 	{
@@ -612,13 +613,13 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 				(mode == SYNC_MODE_PERIODIC && stop_event && WaitForSingleObject(stop_event, 0) != WAIT_TIMEOUT)) {
 				overall_error = wait_result == WAIT_TIMEOUT ? (mode == SYNC_MODE_SLEEP ? ERROR_BUSY : ERROR_OPERATION_ABORTED) : GetLastError();
 				CloseHandle(mutex);
-				if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+				
 				return overall_error;
 			}
 		} while (GetTickCount64() < wait_deadline);
 		if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
 			CloseHandle(mutex);
-			if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+			
 			return ERROR_TIMEOUT;
 		}
 	}
@@ -895,8 +896,17 @@ stop:
 		ReleaseMutex(mutex);
 		CloseHandle(mutex);
 	}
-	if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);
+	
 	return overall_error;
+}
+
+static DWORD WINAPI shutdown_sync_thread(LPVOID lpParam)
+{
+	DWORD exit_code = save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SHUTDOWN);
+	InterlockedExchange(&shutdown_sync_exit_code, (LONG)exit_code);
+	/* Publish the result before allowing SvcMain to leave its wait. */
+	if (stop_event) SetEvent(stop_event);
+	return exit_code;
 }
 
 static void recover_interrupted_syncs(void)
@@ -1000,10 +1010,14 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 			if (InterlockedCompareExchange(&shutdown_started, 1, 0) != 0) return NO_ERROR;
 			SvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
 			SetServiceStatus(SvcStatusHandle, &SvcStatus);
-			thread = CreateThread(NULL, 0, save_ramdisk,
-				(LPVOID)(ULONG_PTR)SYNC_MODE_SHUTDOWN, 0, NULL);
+			thread = CreateThread(NULL, 0, shutdown_sync_thread, NULL, 0, NULL);
 			if (thread) CloseHandle(thread);
-			else SetEvent(stop_event);
+			else {
+				DWORD error = GetLastError();
+				if (!error) error = ERROR_NOT_ENOUGH_MEMORY;
+				InterlockedExchange(&shutdown_sync_exit_code, (LONG)error);
+				if (stop_event) SetEvent(stop_event);
+			}
 			return NO_ERROR;
 		}
 
@@ -1103,6 +1117,11 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 
 	/* A stop request can race with a worker becoming signaled. Prefer the
 	   explicit stop event; otherwise treat an exited worker as service failure. */
+	if (wait_result == WAIT_OBJECT_0 && !startup_error &&
+		InterlockedCompareExchange(&shutdown_started, 0, 0)) {
+		startup_error = (DWORD)InterlockedCompareExchange(&shutdown_sync_exit_code, 0, 0);
+	}
+
 	if (failed_thread) {
 		stop_result = WaitForSingleObject(stop_event, 0);
 		if (stop_result == WAIT_TIMEOUT) {
