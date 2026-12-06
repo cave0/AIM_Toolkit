@@ -26,10 +26,12 @@ def main() -> int:
     ramdyn = read("RamDyn/RamDyn.c")
     service = read("AIMtk-svc/AIMtk-svc.c")
     ui = read("RamDiskUI/RamDiskUI.c")
+    ui_resources = read("RamDiskUI/resource.rc")
     manifest = read("RamDiskUI/manifest")
     notes = read("DEVELOPMENT_NOTES_PHASE4_RESIZE.md")
     sync_notes = read("DEVELOPMENT_NOTES_PERSISTENCE.md")
     secure_zero_notes = read("DEVELOPMENT_NOTES_SECURE_ZERO.md")
+    memory_gauge_notes = read("DEVELOPMENT_NOTES_MEMORY_GAUGE.md")
     cli = read("AIMtk-cli/aimtk-cli.c")
     cli_build = read("AIMtk-cli/comp.bat")
     root_build = read("comp_all.bat")
@@ -131,6 +133,18 @@ def main() -> int:
     require(ui, r"snapshot\.lifetime_stats_available", "UI distinguishes unavailable persistent statistics")
     require(ui, r"ID_MON_MAX_READ", "UI displays maximum lifetime read throughput")
     require(ui, r"ID_MON_MAX_WRITE", "UI displays maximum lifetime write throughput")
+
+    require(ui, r"monitor_update_allocation_gauge\\(hDlg,\\s*snapshot\\.allocated_bytes,\\s*snapshot\\.disk_size_bytes\\)", "allocation gauge uses backing bytes and configured capacity")
+    require(ui, r"InvalidateRect\\(gauge,\\s*NULL,\\s*TRUE\\)", "allocation gauge redraws after telemetry updates")
+    require(ui, r"case WM_DRAWITEM:[\\s\\S]*?CtlID\\s*==\\s*ID_MON_GAUGE", "monitor page dispatches owner-draw gauge rendering")
+    gauge_draw = re.search(r"static void monitor_draw_allocation_gauge\\(const DRAWITEMSTRUCT \\*draw\\)(.*?)\\n\\}", ui, re.DOTALL)
+    if gauge_draw is None:
+        raise AssertionError("allocation gauge draw helper not found")
+    require(gauge_draw.group(1), r"GetSysColorBrush\\(COLOR_HIGHLIGHT\\)", "allocation gauge uses the system highlight color")
+    require(ui_resources, r'CONTROL\\s+""\\s*,\\s*ID_MON_GAUGE,\\s*"STATIC",\\s*SS_OWNERDRAW', "monitor dialog defines an owner-drawn gauge control")
+    require(ui_resources, r"ID_MON_PERCENT", "monitor dialog exposes the utilization percentage")
+    require(memory_gauge_notes, r"not a measurement of resident physical RAM", "gauge metric semantics are documented")
+    require(memory_gauge_notes, r"disk_size_bytes", "gauge capacity denominator is documented")
     require(ui, r"snapshot\.resize_status\s*!=\s*AIMTK_RESIZE_STATUS_PARTIAL", "partial resize disables further growth")
     virtual_release = re.search(
         r"static void free_virtual_block\(void \*base\)(.*?)\n\}",
