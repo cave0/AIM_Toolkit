@@ -26,6 +26,41 @@ New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 $script:caseNumber = 0
 $script:passed = 0
 
+function New-ConfigJson {
+    param([hashtable]$Defaults)
+
+    $document = [ordered]@{
+        format = 'AIMToolkitConfig'
+        version = 1
+        defaults = $Defaults
+        profiles = @()
+    }
+    return ConvertTo-Json -InputObject $document -Depth 8 -Compress
+}
+
+function Invoke-NumberValueCase {
+    param(
+        [string]$Name,
+        [string]$Field,
+        [ulong]$Value,
+        [bool]$ShouldPass
+    )
+    $content = New-ConfigJson -Defaults @{ $Field = $Value }
+    Invoke-ValidationCase -Name $Name -ShouldPass $ShouldPass -Content $content
+}
+
+function Invoke-StringLengthCase {
+    param(
+        [string]$Name,
+        [string]$Field,
+        [int]$Length,
+        [bool]$ShouldPass
+    )
+    $value = 'X' * $Length
+    $content = New-ConfigJson -Defaults @{ $Field = $value }
+    Invoke-ValidationCase -Name $Name -ShouldPass $ShouldPass -Content $content
+}
+
 function Invoke-ValidationCase {
     param(
         [Parameter(Mandatory = $true)]
@@ -71,6 +106,64 @@ try {
     $unicode = $valid.Replace('"Label":"RamDisk"', '"Label":"AIM 🚀"')
     Invoke-ValidationCase -Name 'UTF-8 supplementary Unicode' -ShouldPass $true -Content $unicode
 
+    $escapedPair = $valid.Replace('"Label":"RamDisk"', '"Label":"\uD83D\uDE80"')
+    Invoke-ValidationCase -Name 'escaped Unicode surrogate pair' -ShouldPass $true -Content $escapedPair
+
+    $lowerBoundaries = New-ConfigJson -Defaults @{
+        WantedDrive = 'A'; DriveSize = 1; Unit = 0; Cluster = 0; BlockSize = 12
+        DynMethod = 0; Awealloc = 0; Dynamic = 0; WinBoot = 0; TempFolder = 0
+        QuickFormat = 0; Removable = 0; SectorSize = 512; FileSystem = 0
+        NumaNode = 0; SyncInterval = 0
+    }
+    Invoke-ValidationCase -Name 'all numeric lower boundaries' -ShouldPass $true -Content $lowerBoundaries
+
+    $upperBoundaries = New-ConfigJson -Defaults @{
+        WantedDrive = 'Z'; DriveSize = 1; Unit = 2; Cluster = 8; BlockSize = 30
+        DynMethod = 2; Awealloc = 2; Dynamic = 1; WinBoot = 1; TempFolder = 1
+        QuickFormat = 1; Removable = 1; SectorSize = 4096; FileSystem = 259
+        NumaNode = 65535; SyncInterval = 60
+    }
+    Invoke-ValidationCase -Name 'all numeric upper boundaries' -ShouldPass $true -Content $upperBoundaries
+
+    foreach ($fileSystem in 0..3) {
+        foreach ($compression in 0..1) {
+            $value = [ulong]($fileSystem + ($compression * 256))
+            Invoke-NumberValueCase -Name ("file-system value {0}" -f $value) -Field 'FileSystem' -Value $value -ShouldPass $true
+        }
+    }
+
+    foreach ($numaSentinel in @([ulong]::MaxValue, ([ulong]::MaxValue - 1))) {
+        Invoke-NumberValueCase -Name ("NUMA sentinel {0}" -f $numaSentinel) -Field 'NumaNode' -Value $numaSentinel -ShouldPass $true
+    }
+
+    foreach ($case in @(
+        @{ Field = 'Unit'; Value = 3 },
+        @{ Field = 'Cluster'; Value = 9 },
+        @{ Field = 'BlockSize'; Value = 11 },
+        @{ Field = 'BlockSize'; Value = 31 },
+        @{ Field = 'DynMethod'; Value = 3 },
+        @{ Field = 'Awealloc'; Value = 3 },
+        @{ Field = 'Dynamic'; Value = 2 },
+        @{ Field = 'FileSystem'; Value = 4 },
+        @{ Field = 'FileSystem'; Value = 512 },
+        @{ Field = 'SectorSize'; Value = 1024 },
+        @{ Field = 'NumaNode'; Value = 65536 },
+        @{ Field = 'SyncInterval'; Value = 10 }
+    )) {
+        Invoke-NumberValueCase -Name ("invalid {0}={1}" -f $case.Field, $case.Value) -Field $case.Field -Value ([ulong]$case.Value) -ShouldPass $false
+    }
+
+    Invoke-StringLengthCase -Name 'maximum Label length' -Field 'Label' -Length 32 -ShouldPass $true
+    Invoke-StringLengthCase -Name 'Label over limit' -Field 'Label' -Length 33 -ShouldPass $false
+    Invoke-StringLengthCase -Name 'maximum SyncExcluded length' -Field 'SyncExcluded' -Length 499 -ShouldPass $true
+    Invoke-StringLengthCase -Name 'SyncExcluded over limit' -Field 'SyncExcluded' -Length 500 -ShouldPass $false
+    Invoke-StringLengthCase -Name 'maximum RDMountPoint length' -Field 'RDMountPoint' -Length 259 -ShouldPass $true
+    Invoke-StringLengthCase -Name 'RDMountPoint over limit' -Field 'RDMountPoint' -Length 260 -ShouldPass $false
+    Invoke-StringLengthCase -Name 'maximum ImageFile length' -Field 'ImageFile' -Length 260 -ShouldPass $true
+    Invoke-StringLengthCase -Name 'ImageFile over limit' -Field 'ImageFile' -Length 261 -ShouldPass $false
+    Invoke-StringLengthCase -Name 'maximum RunObject length' -Field 'RunObject' -Length 259 -ShouldPass $true
+    Invoke-StringLengthCase -Name 'RunObject over limit' -Field 'RunObject' -Length 260 -ShouldPass $false
+
     $bomBytes = $utf8WithBom.GetPreamble() + $utf8NoBom.GetBytes($valid)
     Invoke-ValidationCase -Name 'UTF-8 BOM input' -ShouldPass $true -Bytes $bomBytes
 
@@ -81,6 +174,9 @@ try {
     Invoke-ValidationCase -Name 'numeric range violation' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":0},"profiles":[]}'
     Invoke-ValidationCase -Name 'uint32 overflow' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":4294967296},"profiles":[]}'
     Invoke-ValidationCase -Name 'wrong setting type' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":"64"},"profiles":[]}'
+    Invoke-ValidationCase -Name 'fractional setting value rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":1.5},"profiles":[]}'
+    Invoke-ValidationCase -Name 'boolean setting value rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":true},"profiles":[]}'
+    Invoke-ValidationCase -Name 'WantedDrive lowercase rejected' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"WantedDrive":"r"},"profiles":[]}'
     Invoke-ValidationCase -Name 'profile-only field restriction' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{},"profiles":[{"slot":"R","settings":{"WantedDrive":"R"}}]}'
     Invoke-ValidationCase -Name 'duplicate profile slot' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{},"profiles":[{"slot":"R","settings":{"DriveSize":64}},{"slot":"R","settings":{"DriveSize":32}}]}'
     Invoke-ValidationCase -Name 'unpaired Unicode surrogate' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"Label":"\uD800"},"profiles":[]}'
