@@ -29,8 +29,11 @@ def main() -> int:
     notes = read("DEVELOPMENT_NOTES_PHASE4_RESIZE.md")
     sync_notes = read("DEVELOPMENT_NOTES_PERSISTENCE.md")
 
-    require(telemetry, r"#define\s+AIMTK_TELEMETRY_VERSION\s+3UL", "telemetry ABI version 3")
-    for field in ("resize_status", "resize_request_bytes", "resize_error", "resize_supported"):
+    require(telemetry, r"#define\s+AIMTK_TELEMETRY_VERSION\s+4UL", "telemetry ABI version 4")
+    for field in ("resize_status", "resize_request_bytes", "resize_error", "resize_supported",
+                  "lifetime_read_bytes", "lifetime_write_bytes", "lifetime_peak_allocated_bytes",
+                  "lifetime_max_read_bytes_per_sec", "lifetime_max_write_bytes_per_sec",
+                  "lifetime_stats_available"):
         require(telemetry, rf"\b{field}\b", f"shared resize field {field}")
 
     for status in ("IDLE", "PENDING", "IN_PROGRESS", "SUCCEEDED", "PARTIAL", "FAILED"):
@@ -49,6 +52,12 @@ def main() -> int:
     require(ui, r"AIMTK_TELEMETRY_VERSION", "UI checks telemetry ABI version")
     require(ui, r"resize_supported", "UI capability gating")
     require(ui, r"AIMTK_RESIZE_STATUS_PENDING", "UI request status handling")
+    require(ramdyn, r"RegCreateKeyExW\(HKEY_LOCAL_MACHINE, L\"SOFTWARE\\\\AIM-tk\\\\Statistics\"", "lifetime metrics are stored in the machine registry")
+    require(ramdyn, r"lifetime_stats_save\(read_total, write_total, peak_bytes, max_read_rate, max_write_rate\)", "lifetime metrics are checkpointed")
+    require(ramdyn, r"now - last_save_tick >= 60000", "lifetime metrics are checkpointed at a bounded interval")
+    require(ui, r"snapshot\.lifetime_stats_available", "UI distinguishes unavailable persistent statistics")
+    require(ui, r"ID_MON_MAX_READ", "UI displays maximum lifetime read throughput")
+    require(ui, r"ID_MON_MAX_WRITE", "UI displays maximum lifetime write throughput")
     require(ui, r"snapshot\.resize_status\s*!=\s*AIMTK_RESIZE_STATUS_PARTIAL", "partial resize disables further growth")
     require(ramdyn, r"static BOOL mem_write\s*\(", "write handler reports allocation failure")
     require(ramdyn, r"static BOOL AWE_mem_read\s*\(", "AWE read handler reports mapping failure")
@@ -125,16 +134,22 @@ def main() -> int:
         "resize_request_bytes": 152,
         "resize_error": 160,
         "resize_supported": 164,
+        "lifetime_read_bytes": 168,
+        "lifetime_write_bytes": 176,
+        "lifetime_peak_allocated_bytes": 184,
+        "lifetime_max_read_bytes_per_sec": 192,
+        "lifetime_max_write_bytes_per_sec": 200,
+        "lifetime_stats_available": 208,
     }
     actual_offsets = {name: getattr(TelemetryLayout, name).offset for name in expected_offsets}
-    if ctypes.sizeof(TelemetryLayout) != 168 or actual_offsets != expected_offsets:
+    if ctypes.sizeof(TelemetryLayout) != 216 or actual_offsets != expected_offsets:
         raise AssertionError(
             f"telemetry x64 layout mismatch: size={ctypes.sizeof(TelemetryLayout)}, "
             f"offsets={actual_offsets}"
         )
 
     print("Source-contract checks passed:")
-    print("  - telemetry ABI v3, resize protocol, and x64 layout (168 bytes)")
+    print("  - telemetry ABI v4, resize/lifetime statistics, and x64 layout (216 bytes)")
     print("  - driver, partition, and NTFS growth path symbols")
     print("  - metadata/cleanup synchronization and partial-failure reporting")
     print("  - UI protocol/capability checks and elevation manifest")
