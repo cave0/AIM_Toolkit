@@ -106,12 +106,9 @@ $expectedCabMembers = @(
     'phdskmnt.sys',
     'VhdAccess.sys'
 )
-foreach ($member in $expectedCabMembers) {
-    $memberPattern = '(?im):\s*' + [regex]::Escape($member) + '\s*$'
-    if ($cabListing -notmatch $memberPattern) {
-        throw "The generated cabinet is missing expected member '$member':$([Environment]::NewLine)$cabListing"
-    }
-}
+& (Join-Path $PSScriptRoot 'verify-cab-members.ps1') `
+    -CabListing $cabListing `
+    -ExpectedMembers $expectedCabMembers
 
 New-Item -ItemType Directory -Path $releaseOut -Force | Out-Null
 $cabCopy = Join-Path $releaseOut 'files.cab'
