@@ -118,7 +118,7 @@ try {
     Invoke-ValidationCase -Name 'all numeric lower boundaries' -ShouldPass $true -Content $lowerBoundaries
 
     $upperBoundaries = New-ConfigJson -Defaults @{
-        WantedDrive = 'Z'; DriveSize = 1; Unit = 2; Cluster = 8; BlockSize = 30
+        WantedDrive = 'Z'; DriveSize = 4294967295; Unit = 2; Cluster = 8; BlockSize = 30
         DynMethod = 2; Awealloc = 2; Dynamic = 1; WinBoot = 1; TempFolder = 1
         QuickFormat = 1; Removable = 1; SectorSize = 4096; FileSystem = 259
         NumaNode = 65535; SyncInterval = 60
