@@ -415,6 +415,21 @@ def main() -> int:
     save_worker = re.search(r"static DWORD __stdcall save_ramdisk\(.*?\n\}", service, re.DOTALL)
     if shutdown_worker is None or shutdown_handler is None or save_worker is None:
         raise AssertionError("shutdown sync worker or handler not found")
+    excluded_reader = re.search(r"static BOOL load_sync_excluded_list\(.*?\n\}", service, re.DOTALL)
+    excluded_parser = re.search(r"static BOOL parse_sync_excluded_list\(.*?\n\}", service, re.DOTALL)
+    if excluded_reader is None or excluded_parser is None:
+        raise AssertionError("synchronization exclusion reader/parser not found")
+    require(excluded_reader.group(0), r"RegQueryValueExW", "service reads the per-profile SyncExcluded value")
+    require(excluded_reader.group(0), r"result == ERROR_FILE_NOT_FOUND[\s\S]*?return TRUE", "missing SyncExcluded value means an empty exclusion list")
+    require(excluded_reader.group(0), r"type != REG_SZ", "service rejects non-string SyncExcluded registry values")
+    require(excluded_reader.group(0), r"bytes < sizeof\(WCHAR\)[\s\S]*?bytes > cch_buffer \* sizeof\(WCHAR\)[\s\S]*?bytes % sizeof\(WCHAR\)", "service bounds and aligns SyncExcluded registry data")
+    require(excluded_reader.group(0), r"buffer\[chars - 1\] != 0[\s\S]*?wcslen\(buffer\) != chars - 1", "service requires a complete REG_SZ without embedded NULs")
+    require(excluded_parser.group(0), r"\*cursor != L'\\r'", "service parser recognizes CR separators")
+    require(excluded_parser.group(0), r"\*cursor != L'\\n'", "service parser recognizes LF separators")
+    require(excluded_parser.group(0), r"excluded_list\[count\+\+\] = line_start", "service retains every nonempty exclusion line")
+    require(excluded_parser.group(0), r"count >= _countof\(excluded_list\) - 1[\s\S]*?return FALSE", "service rejects exclusion-list overflow instead of silently truncating")
+    require(save_worker.group(0), r"load_sync_excluded_list[\s\S]*?parse_sync_excluded_list[\s\S]*?set_sync_error[\s\S]*?goto disk_finished;[\s\S]*?scan_dir_copy", "invalid exclusion data aborts the profile before copying or pruning")
+
     require(save_worker.group(0), r"wait_ms = \(mode == SYNC_MODE_PERIODIC \|\| mode == SYNC_MODE_SHUTDOWN\) \? 5000[\s\S]*?if \(mode == SYNC_MODE_SHUTDOWN\) service_update_stop_progress\(\);", "shutdown sync reports SCM progress while waiting for the global sync mutex")
     require(shutdown_worker.group(0), r"save_ramdisk\([\s\S]*?SYNC_MODE_SHUTDOWN[\s\S]*?InterlockedExchange\(&shutdown_sync_exit_code[\s\S]*?SetEvent\(stop_event\)", "shutdown worker publishes sync result before releasing service wait")
     require(shutdown_handler.group(0), r"CreateThread\(NULL, 0, shutdown_sync_thread[\s\S]*?InterlockedExchange\(&shutdown_sync_exit_code[\s\S]*?SetEvent\(stop_event\)", "shutdown thread creation failure is propagated and releases service wait")
