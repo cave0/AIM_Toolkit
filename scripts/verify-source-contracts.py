@@ -138,6 +138,7 @@ def main() -> int:
     require(status_all.group(0), r"load_registry_config", "all-profile status enumerates configured profiles")
     require(status_all.group(0), r"print_unavailable_status_json", "JSON Lines includes configured profiles without live telemetry")
     require(cli, r'\\"telemetryAvailable\\"', "CLI status JSON distinguishes live and unavailable mappings")
+    require(cli, r'\\"profileSlot\\"', "all-profile JSON Lines identifies the registry profile slot")
     compact_json = re.search(r"static void wbuf_compact_json\(.*?\n\}", cli, re.DOTALL)
     if compact_json is None:
         raise AssertionError("compact JSON writer not found")
