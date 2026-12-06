@@ -41,6 +41,7 @@ if (Test-Path -LiteralPath $toolchainLink) {
 $projects = @(
     @{ Directory = 'AIMtk-Dlg'; Executable = 'AIMtk-Dlg.exe' },
     @{ Directory = 'AIMtk-svc'; Executable = 'AIMtk-svc.exe' },
+    @{ Directory = 'AIMtk-cli'; Executable = 'aimtk-cli.exe' },
     @{ Directory = 'install'; Executable = 'config.exe' },
     @{ Directory = 'MountImg'; Executable = 'MountImg.exe' },
     @{ Directory = 'RamDiskUI'; Executable = 'RamDiskUI.exe' },
