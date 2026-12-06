@@ -410,6 +410,17 @@ def main() -> int:
     if service_main is None:
         raise AssertionError("service main entry point not found")
     service_main_source = service_main.group(0)
+    shutdown_worker = re.search(r"static DWORD WINAPI shutdown_sync_thread\(.*?\n\}", service, re.DOTALL)
+    shutdown_handler = re.search(r"static DWORD __stdcall HandlerEx\(.*?\n\}", service, re.DOTALL)
+    save_worker = re.search(r"static DWORD __stdcall save_ramdisk\(.*?\n\}", service, re.DOTALL)
+    if shutdown_worker is None or shutdown_handler is None or save_worker is None:
+        raise AssertionError("shutdown sync worker or handler not found")
+    require(shutdown_worker.group(0), r"save_ramdisk\([\s\S]*?SYNC_MODE_SHUTDOWN[\s\S]*?InterlockedExchange\(&shutdown_sync_exit_code[\s\S]*?SetEvent\(stop_event\)", "shutdown worker publishes sync result before releasing service wait")
+    require(shutdown_handler.group(0), r"CreateThread\(NULL, 0, shutdown_sync_thread[\s\S]*?InterlockedExchange\(&shutdown_sync_exit_code[\s\S]*?SetEvent\(stop_event\)", "shutdown thread creation failure is propagated and releases service wait")
+    require(save_worker.group(0), r"stop:[\s\S]*?return overall_error", "sync operation returns its error to the shutdown wrapper")
+    if "if (mode == SYNC_MODE_SHUTDOWN && stop_event) SetEvent(stop_event);" in save_worker.group(0):
+        raise AssertionError("save_ramdisk must not wake SvcMain before its shutdown result is published")
+    require(service_main_source, r"wait_result == WAIT_OBJECT_0[\s\S]*?shutdown_sync_exit_code", "service propagates shutdown sync errors after the shutdown completion signal")
     sleep_worker = re.search(r"static DWORD WINAPI sleep_sync_thread\(.*?\n\}", service, re.DOTALL)
     periodic_worker = re.search(r"static DWORD WINAPI periodic_sync_thread\(.*?\n\}", service, re.DOTALL)
     if sleep_worker is None or periodic_worker is None:
