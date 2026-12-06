@@ -233,14 +233,14 @@ try {
     Invoke-StringLengthCase -Name 'RDMountPoint over limit' -Field 'RDMountPoint' -Length 260 -ShouldPass $false
     Invoke-StringLengthCase -Name 'maximum ImageFile length' -Field 'ImageFile' -Length 260 -ShouldPass $true
     Invoke-StringLengthCase -Name 'ImageFile over limit' -Field 'ImageFile' -Length 261 -ShouldPass $false
-    $customFolders = "Temp\\User`r`nAppDataLocal_Redirects\\Microsoft\\EdgeCache`r`nGBE\\backup`r`nAppDataLocal_Redirects\\.Icecream Ebook Reader\\Bookshelf"
+    $customFolders = "Temp\User`r`nAppDataLocal_Redirects\Microsoft\EdgeCache`r`nGBE\backup`r`nAppDataLocal_Redirects\.Icecream Ebook Reader\Bookshelf"
     Invoke-ValidationCase -Name 'custom AutoFolders list' -ShouldPass $true -Content (New-ConfigJson -Defaults @{ AutoFolders = $customFolders })
     Invoke-ValidationCase -Name 'empty AutoFolders list' -ShouldPass $true -Content (New-ConfigJson -Defaults @{ AutoFolders = '' })
-    Invoke-ValidationCase -Name 'AutoFolders rejects parent traversal' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "Temp\\..\\outside" })
-    Invoke-ValidationCase -Name 'AutoFolders rejects rooted path' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "C:\\outside" })
+    Invoke-ValidationCase -Name 'AutoFolders rejects parent traversal' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "Temp\..\outside" })
+    Invoke-ValidationCase -Name 'AutoFolders rejects rooted path' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "C:\outside" })
     Invoke-ValidationCase -Name 'AutoFolders rejects drive-relative path' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "C:outside" })
-    Invoke-ValidationCase -Name 'AutoFolders rejects reserved device name' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "Temp\\CON\\Cache" })
-    Invoke-ValidationCase -Name 'AutoFolders rejects trailing dot' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "Temp\\Cache." })
+    Invoke-ValidationCase -Name 'AutoFolders rejects reserved device name' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "Temp\CON\Cache" })
+    Invoke-ValidationCase -Name 'AutoFolders rejects trailing dot' -ShouldPass $false -Content (New-ConfigJson -Defaults @{ AutoFolders = "Temp\Cache." })
 
     Invoke-StringLengthCase -Name 'maximum RunObject length' -Field 'RunObject' -Length 259 -ShouldPass $true
     Invoke-StringLengthCase -Name 'RunObject over limit' -Field 'RunObject' -Length 260 -ShouldPass $false
