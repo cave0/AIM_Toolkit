@@ -445,7 +445,8 @@ def main() -> int:
     require(copy_worker.group(0), r"if \(temp_created\)[\s\S]*?DeleteFileW\(temp_path\)", "cancelled file copies remove their temporary sibling file")
     if "SetServiceStatus(" in copy_worker.group(0):
         raise AssertionError("file copy must not spam service status updates while RUNNING")
-    require(delete_worker.group(0), r"if \(sync_abort_requested\(\)\) return;[\s\S]*?if \(sync_abort_requested\(\)\) break;", "destructive pruning stops when service cancellation is requested")
+    require(delete_worker.group(0), r"if \(sync_abort_requested\(\)\) return;[\s\S]*?scan_dir_delete\([\s\S]*?\);\s*\}\s*if \(sync_abort_requested\(\)\) break;\s*if \(del_recurs[\s\S]*?if \(sync_abort_requested\(\)\) break;\s*if \(RemoveDirectoryW", "destructive pruning stops after recursive cancellation and before removing the parent directory")
+    require(delete_worker.group(0), r"else if \(del_recurs \|\| !source_exist\) \{\s*if \(sync_abort_requested\(\)\) break;[\s\S]*?if \(sync_abort_requested\(\)\) break;\s*if \(DeleteFileW", "destructive pruning checks cancellation before deleting a file")
     require(service, r"static void service_update_stop_progress\(void\)[\s\S]*?now - service_status_last_checkpoint_tick >= SERVICE_STATUS_CHECKPOINT_INTERVAL_MS[\s\S]*?SvcStatus\.dwCheckPoint\+\+[\s\S]*?SetServiceStatus", "SCM stop checkpoints are rate-limited during actual work")
     require(service, r"InitializeCriticalSection\(&service_status_lock\);[\s\S]*?StartServiceCtrlDispatcher\(DispatchTable\)[\s\S]*?DeleteCriticalSection\(&service_status_lock\);", "service status lock spans the service dispatcher lifetime")
     require(service_main_source, r"RegisterServiceCtrlHandlerEx[\s\S]*?if\s*\(!SvcStatusHandle\)", "service handles control-handler registration failure")
