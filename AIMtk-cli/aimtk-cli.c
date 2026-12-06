@@ -1144,17 +1144,40 @@ cleanup:
     return ok;
 }
 
-static BOOL validate_config_file(LPCWSTR path)
+static BOOL write_status_json_stdout(LPCWSTR text);
+
+static BOOL validate_config_file(LPCWSTR path, BOOL json_output)
 {
     CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
-    BOOL valid;
+    BOOL valid, output_ok = TRUE;
     if (!config) return FALSE;
     valid = parse_config_file(path, config);
-    if (valid)
+    if (json_output) {
+        WBUF output = {0};
+        wbuf_text(&output, L"{\"valid\":");
+        wbuf_text(&output, valid ? L"true" : L"false");
+        if (valid) {
+            wbuf_text(&output, L",\"defaultSettings\":");
+            wbuf_number(&output, config->default_count);
+            wbuf_text(&output, L",\"profiles\":");
+            wbuf_number(&output, config->profile_count);
+        }
+        wbuf_text(&output, L"}\n");
+        if (output.failed) {
+            fwprintf(stderr, L"Out of memory while building validation JSON.\n");
+            output_ok = FALSE;
+        } else if (!write_status_json_stdout(output.data)) {
+            fwprintf(stderr, L"Failed writing validation JSON to standard output (Windows error %lu).\n",
+                GetLastError());
+            output_ok = FALSE;
+        }
+        free(output.data);
+    } else if (valid) {
         wprintf(L"Valid AIM Toolkit configuration: %lu default setting(s), %lu profile(s).\n",
             config->default_count, config->profile_count);
+    }
     free(config);
-    return valid;
+    return valid && output_ok;
 }
 
 static BOOL append_write_item(WRITE_ITEM *items, DWORD *count, LPCWSTR value_name,
@@ -2305,7 +2328,7 @@ static void usage(void)
         L"  aimtk-cli status --all [--jsonl]\n"
         L"  aimtk-cli watch <mount-point> [--interval-ms 1000] [--jsonl]\n"
         L"  aimtk-cli export <file.json>\n"
-        L"  aimtk-cli validate <file.json>\n"
+        L"  aimtk-cli validate <file.json> [--json]\n"
         L"  aimtk-cli import <file.json>\n\n"
         L"Import merges the supplied defaults/profile values into HKLM\\%ls.\n"
         L"Unspecified settings and profiles are retained. Import requires elevation.\n"
@@ -2368,8 +2391,11 @@ int wmain(int argc, WCHAR **argv)
         if (argc != 3) { usage(); return 2; }
         result = export_config(argv[2]);
     } else if (!wcscmp(argv[1], L"validate")) {
-        if (argc != 3) { usage(); return 2; }
-        result = validate_config_file(argv[2]);
+        BOOL json_output = FALSE;
+        if (argc == 4 && !_wcsicmp(argv[3], L"--json"))
+            json_output = TRUE;
+        else if (argc != 3) { usage(); return 2; }
+        result = validate_config_file(argv[2], json_output);
     } else if (!wcscmp(argv[1], L"import")) {
         if (argc != 3) { usage(); return 2; }
         result = import_config(argv[2]);
