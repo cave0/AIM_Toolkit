@@ -1,0 +1,105 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$CliPath
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$PSNativeCommandUseErrorActionPreference = $false
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ([System.IO.Path]::IsPathRooted($CliPath)) {
+    $resolvedCli = (Resolve-Path -LiteralPath $CliPath).Path
+} else {
+    $resolvedCli = (Resolve-Path -LiteralPath (Join-Path $repoRoot $CliPath)).Path
+}
+if (-not (Test-Path -LiteralPath $resolvedCli -PathType Leaf)) {
+    throw "CLI executable not found: $resolvedCli"
+}
+
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$utf8WithBom = [System.Text.UTF8Encoding]::new($true)
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
+    'aimtk-cli-validation-{0}-{1}' -f $PID, [guid]::NewGuid().ToString('N')
+)
+New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
+$script:caseNumber = 0
+$script:passed = 0
+
+function Invoke-ValidationCase {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+        [Parameter(Mandatory = $true)]
+        [bool]$ShouldPass,
+        [string]$Content,
+        [byte[]]$Bytes
+    )
+
+    $script:caseNumber++
+    $casePath = Join-Path $tempRoot ('case-{0:D2}.json' -f $script:caseNumber)
+    if ($PSBoundParameters.ContainsKey('Bytes')) {
+        [System.IO.File]::WriteAllBytes($casePath, $Bytes)
+    } else {
+        [System.IO.File]::WriteAllText($casePath, $Content, $utf8NoBom)
+    }
+
+    $output = & $resolvedCli validate $casePath 2>&1
+    $exitCode = $LASTEXITCODE
+    $actualPass = ($exitCode -eq 0)
+    if ($actualPass -ne $ShouldPass) {
+        $details = ($output | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+        throw ("CLI validation case '{0}' returned exit code {1}; expected success={2}.{3}{4}" -f $Name, $exitCode, $ShouldPass, [Environment]::NewLine, $details)
+    }
+
+    $script:passed++
+    Write-Host ("PASS: {0} (exit {1})" -f $Name, $exitCode)
+}
+
+try {
+    $examplePath = Join-Path $repoRoot 'examples/aimtk-config.example.json'
+    $exampleText = [System.IO.File]::ReadAllText($examplePath, $utf8NoBom)
+    Invoke-ValidationCase -Name 'repository example' -ShouldPass $true -Content $exampleText
+
+    $valid = '{"format":"AIMToolkitConfig","version":1,"defaults":{"WantedDrive":"R","DriveSize":64,"Unit":1,"Label":"RamDisk"},"profiles":[]}'
+    Invoke-ValidationCase -Name 'minimal valid defaults' -ShouldPass $true -Content $valid
+
+    $validProfile = '{"format":"AIMToolkitConfig","version":1,"defaults":{},"profiles":[{"slot":"0","settings":{"RDMountPoint":"C:\\RamDisks\\Work","SyncFlags":1}}]}'
+    Invoke-ValidationCase -Name 'folder-mount profile' -ShouldPass $true -Content $validProfile
+
+    $unicode = $valid.Replace('"Label":"RamDisk"', '"Label":"AIM 🚀"')
+    Invoke-ValidationCase -Name 'UTF-8 supplementary Unicode' -ShouldPass $true -Content $unicode
+
+    $bomBytes = $utf8WithBom.GetPreamble() + $utf8NoBom.GetBytes($valid)
+    Invoke-ValidationCase -Name 'UTF-8 BOM input' -ShouldPass $true -Bytes $bomBytes
+
+    Invoke-ValidationCase -Name 'malformed JSON' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":64,},"profiles":[]}'
+    Invoke-ValidationCase -Name 'duplicate setting property' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":64,"DriveSize":32},"profiles":[]}'
+    Invoke-ValidationCase -Name 'unknown root property' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":64},"profiles":[],"extra":true}'
+    Invoke-ValidationCase -Name 'unsupported format version' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":2,"defaults":{"DriveSize":64},"profiles":[]}'
+    Invoke-ValidationCase -Name 'numeric range violation' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":0},"profiles":[]}'
+    Invoke-ValidationCase -Name 'uint32 overflow' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":4294967296},"profiles":[]}'
+    Invoke-ValidationCase -Name 'wrong setting type' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"DriveSize":"64"},"profiles":[]}'
+    Invoke-ValidationCase -Name 'profile-only field restriction' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{},"profiles":[{"slot":"R","settings":{"WantedDrive":"R"}}]}'
+    Invoke-ValidationCase -Name 'duplicate profile slot' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{},"profiles":[{"slot":"R","settings":{"DriveSize":64}},{"slot":"R","settings":{"DriveSize":32}}]}'
+    Invoke-ValidationCase -Name 'unpaired Unicode surrogate' -ShouldPass $false -Content '{"format":"AIMToolkitConfig","version":1,"defaults":{"Label":"\uD800"},"profiles":[]}'
+
+    $invalidUtf8 = [byte[]]@(0x7B, 0x22, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74, 0x22, 0x3A, 0xFF, 0x7D)
+    Invoke-ValidationCase -Name 'invalid UTF-8 bytes' -ShouldPass $false -Bytes $invalidUtf8
+
+    $tooDeep = ('[' * 70) + '0' + (']' * 70)
+    Invoke-ValidationCase -Name 'JSON nesting limit' -ShouldPass $false -Content $tooDeep
+
+    $tooManyTokens = '{"x":[' + (('0,' * 32770)) + '0]}'
+    Invoke-ValidationCase -Name 'JSON token limit' -ShouldPass $false -Content $tooManyTokens
+
+    $tooLarge = $valid + (' ' * (1024 * 1024 + 1))
+    Invoke-ValidationCase -Name 'one-megabyte input limit' -ShouldPass $false -Content $tooLarge
+
+    Write-Host ("CLI configuration validation passed: {0} cases." -f $script:passed)
+}
+finally {
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force
+    }
+}
