@@ -230,7 +230,9 @@ static BOOL awe_free_pages(ULONG_PTR *page_count, ULONG_PTR *pfn_ptr)
     SIZE_T bytes_to_zero;
 
     if (!page_count || !pfn_ptr || !*page_count || !virtual_mem_ptr ||
-        !sys.dwPageSize || *page_count > ((SIZE_T)-1) / sys.dwPageSize) {
+        !sys.dwPageSize || !mem_block_size ||
+        *page_count > (ULONG_PTR)(mem_block_size / sys.dwPageSize) ||
+        *page_count > ((SIZE_T)-1) / sys.dwPageSize) {
         awe_mark_failed();
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
