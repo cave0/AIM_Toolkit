@@ -632,19 +632,23 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 				scan_dir_delete(index_source + name_size, index_dest + name_size,
 					del_recurs || (source_exist && (source_attrib & FILE_ATTRIBUTE_REPARSE_POINT)));
 			}
+			if (sync_abort_requested()) break;
 			if (del_recurs || !source_exist || !(source_attrib & FILE_ATTRIBUTE_DIRECTORY) ||
 				(!(source_attrib & FILE_ATTRIBUTE_REPARSE_POINT) && (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
 				path_dest[index_dest + name_size - 1] = 0;
 				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
 					set_sync_error(GetLastError());
+				if (sync_abort_requested()) break;
 				if (RemoveDirectoryW(path_dest)) sync_files_deleted++;
 				else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
 					set_sync_error(GetLastError());
 			}
 		}
 		else if (del_recurs || !source_exist) {
+			if (sync_abort_requested()) break;
 			if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
 				set_sync_error(GetLastError());
+			if (sync_abort_requested()) break;
 			if (DeleteFileW(path_dest)) sync_files_deleted++;
 			else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
 				set_sync_error(GetLastError());
