@@ -222,7 +222,7 @@ static BOOL set_setting(SETTING *setting, LPCWSTR name, const FIELD_DEF *field,
             return FALSE;
         if (!_wcsicmp(name, L"AutoFolders") &&
             !AIMTKValidateAutoFolderList(string_value, AIMTK_AUTO_FOLDER_LIST_MAX_CHARS, NULL)) {
-            fwprintf(stderr, L"Field 'AutoFolders' must contain only safe relative folder paths, one per line.\\n");
+            fwprintf(stderr, L"Field 'AutoFolders' must contain only safe relative folder paths, one per line.\n");
             return FALSE;
         }
         wcscpy(setting->string_value, string_value);
