@@ -71,6 +71,10 @@ static volatile LONG64 data_amount;
 static volatile LONG64 read_bytes_total, write_bytes_total;
 static volatile LONG64 trim_reclaimed_bytes, other_released_bytes, peak_allocated_bytes;
 static volatile LONG64 allocation_failures, low_memory_warnings;
+static volatile LONG64 lifetime_read_base, lifetime_write_base, lifetime_peak_base;
+static volatile LONG64 lifetime_max_read_rate, lifetime_max_write_rate;
+static HKEY lifetime_stats_key;
+static BOOL lifetime_stats_available;
 static volatile LONG awe_io_failed;
 static volatile LONG telemetry_state = AIMTK_TELEMETRY_STATE_INITIALIZING;
 static HANDLE telemetry_mapping;
@@ -116,6 +120,54 @@ static void disp_err_mem(unsigned char type);
 static DWORD __stdcall Mount(LPVOID lpParam);
 static DWORD __stdcall resize_worker(LPVOID lpParam);
 static DWORD resize_dynamic_disk(ULONGLONG extend_bytes);
+
+static void lifetime_query_value(LPCWSTR name, volatile LONG64 *value)
+{
+    DWORD type = 0, size = sizeof(ULONGLONG);
+    ULONGLONG stored = 0;
+    if (RegQueryValueExW(lifetime_stats_key, name, NULL, &type, (BYTE*)&stored, &size) == ERROR_SUCCESS &&
+        type == REG_QWORD && size == sizeof stored && stored <= 0x7FFFFFFFFFFFFFFFULL)
+        InterlockedExchange64(value, (LONG64)stored);
+}
+
+static BOOL lifetime_stats_init(void)
+{
+    HKEY root = NULL;
+    WCHAR subkey[16];
+    LONG result;
+    _snwprintf(subkey, _countof(subkey), L"%08lX", AimtkTelemetryHash(drive_arg));
+    result = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\AIM-tk\\Statistics", 0, NULL,
+        REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &root, NULL);
+    if (result != ERROR_SUCCESS) return FALSE;
+    result = RegCreateKeyExW(root, subkey, 0, NULL, REG_OPTION_NON_VOLATILE,
+        KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &lifetime_stats_key, NULL);
+    RegCloseKey(root);
+    if (result != ERROR_SUCCESS) return FALSE;
+    lifetime_query_value(L"ReadBytes", &lifetime_read_base);
+    lifetime_query_value(L"WriteBytes", &lifetime_write_base);
+    lifetime_query_value(L"PeakBackingBytes", &lifetime_peak_base);
+    lifetime_query_value(L"MaxReadBytesPerSec", &lifetime_max_read_rate);
+    lifetime_query_value(L"MaxWriteBytesPerSec", &lifetime_max_write_rate);
+    lifetime_stats_available = TRUE;
+    return TRUE;
+}
+
+static void lifetime_set_value(LPCWSTR name, ULONGLONG value)
+{
+    if (lifetime_stats_key)
+        RegSetValueExW(lifetime_stats_key, name, 0, REG_QWORD, (const BYTE*)&value, sizeof value);
+}
+
+static void lifetime_stats_save(ULONGLONG read_total, ULONGLONG write_total,
+    ULONGLONG peak_bytes, ULONGLONG max_read_rate, ULONGLONG max_write_rate)
+{
+    if (!lifetime_stats_available) return;
+    lifetime_set_value(L"ReadBytes", read_total);
+    lifetime_set_value(L"WriteBytes", write_total);
+    lifetime_set_value(L"PeakBackingBytes", peak_bytes);
+    lifetime_set_value(L"MaxReadBytesPerSec", max_read_rate);
+    lifetime_set_value(L"MaxWriteBytesPerSec", max_write_rate);
+}
 
 static void telemetry_add_io(BOOL is_write, DWORD size)
 {
@@ -807,6 +859,9 @@ static DWORD __stdcall telemetry_worker(LPVOID lpParam)
     MEMORYSTATUSEX memory_status;
     AIMTK_RAMDISK_TELEMETRY *view = telemetry_view;
     LONG64 allocated;
+    ULONGLONG last_read = 0, last_write = 0, last_tick = 0, last_save_tick = 0;
+    ULONGLONG read_total, write_total, peak_bytes, max_read_rate, max_write_rate;
+    ULONGLONG now, elapsed, read_now, write_now, read_delta, write_delta, rate;
 
     if (!view) return 0;
     memory_status.dwLength = sizeof memory_status;
@@ -831,8 +886,37 @@ static DWORD __stdcall telemetry_worker(LPVOID lpParam)
             InterlockedCompareExchange(&resize_ntfs_volume, 0, 0)) ? 1UL : 0UL;
         view->allocated_bytes = allocated > 0 ? (ULONGLONG)allocated : 0;
         view->peak_allocated_bytes = (ULONGLONG)InterlockedCompareExchange64(&peak_allocated_bytes, 0, 0);
-        view->read_bytes_total = (ULONGLONG)InterlockedCompareExchange64(&read_bytes_total, 0, 0);
-        view->write_bytes_total = (ULONGLONG)InterlockedCompareExchange64(&write_bytes_total, 0, 0);
+        read_now = (ULONGLONG)InterlockedCompareExchange64(&read_bytes_total, 0, 0);
+        write_now = (ULONGLONG)InterlockedCompareExchange64(&write_bytes_total, 0, 0);
+        view->read_bytes_total = read_now;
+        view->write_bytes_total = write_now;
+        now = GetTickCount64();
+        if (last_tick && now > last_tick) {
+            elapsed = now - last_tick;
+            read_delta = read_now >= last_read ? read_now - last_read : 0;
+            write_delta = write_now >= last_write ? write_now - last_write : 0;
+            rate = elapsed ? (read_delta / elapsed) * 1000 + ((read_delta % elapsed) * 1000) / elapsed : 0;
+            if (rate > (ULONGLONG)InterlockedCompareExchange64(&lifetime_max_read_rate, 0, 0))
+                InterlockedExchange64(&lifetime_max_read_rate, (LONG64)rate);
+            rate = elapsed ? (write_delta / elapsed) * 1000 + ((write_delta % elapsed) * 1000) / elapsed : 0;
+            if (rate > (ULONGLONG)InterlockedCompareExchange64(&lifetime_max_write_rate, 0, 0))
+                InterlockedExchange64(&lifetime_max_write_rate, (LONG64)rate);
+        }
+        last_read = read_now;
+        last_write = write_now;
+        last_tick = now;
+        read_total = (ULONGLONG)InterlockedCompareExchange64(&lifetime_read_base, 0, 0) + read_now;
+        write_total = (ULONGLONG)InterlockedCompareExchange64(&lifetime_write_base, 0, 0) + write_now;
+        peak_bytes = max((ULONGLONG)InterlockedCompareExchange64(&lifetime_peak_base, 0, 0),
+            (ULONGLONG)InterlockedCompareExchange64(&peak_allocated_bytes, 0, 0));
+        max_read_rate = (ULONGLONG)InterlockedCompareExchange64(&lifetime_max_read_rate, 0, 0);
+        max_write_rate = (ULONGLONG)InterlockedCompareExchange64(&lifetime_max_write_rate, 0, 0);
+        view->lifetime_read_bytes = read_total;
+        view->lifetime_write_bytes = write_total;
+        view->lifetime_peak_allocated_bytes = peak_bytes;
+        view->lifetime_max_read_bytes_per_sec = max_read_rate;
+        view->lifetime_max_write_bytes_per_sec = max_write_rate;
+        view->lifetime_stats_available = lifetime_stats_available ? 1UL : 0UL;
         view->trim_reclaimed_bytes = (ULONGLONG)InterlockedCompareExchange64(&trim_reclaimed_bytes, 0, 0);
         view->other_released_bytes = (ULONGLONG)InterlockedCompareExchange64(&other_released_bytes, 0, 0);
         view->allocation_failures = (ULONGLONG)InterlockedCompareExchange64(&allocation_failures, 0, 0);
@@ -844,6 +928,10 @@ static DWORD __stdcall telemetry_worker(LPVOID lpParam)
         view->last_update_tick_ms = GetTickCount64();
         MemoryBarrier();
         InterlockedIncrement(&view->sequence); /* even: stable snapshot */
+        if (lifetime_stats_available && (!last_save_tick || now - last_save_tick >= 60000)) {
+            lifetime_stats_save(read_total, write_total, peak_bytes, max_read_rate, max_write_rate);
+            last_save_tick = now;
+        }
         Sleep(500);
     }
     return 0;
@@ -1946,6 +2034,7 @@ syntax_help:
 	InterlockedExchange64(&telemetry_disk_size, (LONG64)proxy_info.file_size);
 	telemetry_memory_block_size = (DWORD)mem_block_size;
 	telemetry_init(); /* Monitoring is optional; a mapping failure must not prevent mounting. */
+	lifetime_stats_init(); /* Lifetime statistics are optional and never gate mounting. */
 	InitializeCriticalSection(&metadata_lock);
 	metadata_lock_ready = TRUE;
 	InitializeCriticalSection(&cleanup_lock);
