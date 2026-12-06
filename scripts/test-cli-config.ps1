@@ -132,8 +132,12 @@ try {
         }
     }
 
-    foreach ($numaSentinel in @([ulong]::MaxValue, ([ulong]::MaxValue - 1))) {
+    foreach ($numaSentinel in @([ulong]4294967295, [ulong]4294967294)) {
         Invoke-NumberValueCase -Name ("NUMA sentinel {0}" -f $numaSentinel) -Field 'NumaNode' -Value $numaSentinel -ShouldPass $true
+    }
+
+    foreach ($interval in @(0, 5, 15, 30, 60)) {
+        Invoke-NumberValueCase -Name ("sync interval {0}" -f $interval) -Field 'SyncInterval' -Value $interval -ShouldPass $true
     }
 
     foreach ($case in @(
