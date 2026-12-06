@@ -7,11 +7,13 @@ aimtk-cli.exe is a first-party Windows x64 console utility for inspecting live R
     aimtk-cli list
     aimtk-cli status R:
     aimtk-cli status R: --json
+    aimtk-cli status --all
+    aimtk-cli status --all --jsonl
     aimtk-cli export <file.json>
     aimtk-cli validate <file.json>
     aimtk-cli import <file.json>
 
-list shows the global defaults and configured profile slots. status reads the live telemetry mapping for the exact mount-point string used by RamDyn (for a drive-letter disk, use `R:`; for a folder mount, pass its configured path). It reports disk capacity, allocated backing, system memory, session I/O, reclaim counters, allocation method, sample age, and persistent lifetime statistics when available. The optional `--json` switch emits one JSON object for scripts (UTF-8 when stdout is redirected); unavailable lifetime values and undefined percentages are `null`. Status is read-only and does not require configuration writes. export writes UTF-8 JSON. validate parses and validates an import without touching the registry. import requires an elevated terminal.
+list shows the global defaults and configured profile slots. status reads the live telemetry mapping for the exact mount-point string used by RamDyn (for a drive-letter disk, use `R:`; for a folder mount, pass its configured path). It reports disk capacity, allocated backing, system memory, session I/O, reclaim counters, allocation method, sample age, and persistent lifetime statistics when available. The optional `--json` switch emits one JSON object for scripts (UTF-8 when stdout is redirected); unavailable lifetime values and undefined percentages are `null`. Status is read-only and does not require configuration writes. `status --all` enumerates configured profiles from HKLM and queries each profile's telemetry mapping; drive-letter profile slots become `R:`-style mount strings, while folder profiles use their stored `RDMountPoint`. Configured profiles are emitted even when their telemetry mapping is absent. Add `--jsonl` to emit one compact JSON object per line with `profileSlot`, `telemetryAvailable`, and, when unavailable, `windowsError`; the output is JSON Lines rather than a single JSON array. This covers configured profiles only, not arbitrary unconfigured disks. export writes UTF-8 JSON. validate parses and validates an import without touching the registry. import requires an elevated terminal.
 
 ## JSON schema
 

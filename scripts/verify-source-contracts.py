@@ -124,6 +124,27 @@ def main() -> int:
         raise AssertionError("CLI telemetry status reader must not write to shared state")
     require(cli, r'_wcsicmp\(argv\[1\],\s*L"status"\)', "CLI exposes a status command")
     require(cli, r"status <mount-point> \[--json\]", "CLI documents the status command syntax")
+    require(cli, r"if \(argc < 3\) \{ usage\(\); return 2; \}", "CLI validates status arguments before dereferencing argv[2]")
+    require(cli, r"status --all \[--jsonl\]", "CLI documents all-profile status and JSON Lines syntax")
+    profile_mount = re.search(r"static BOOL profile_mount_point\(.*?\n\}", cli, re.DOTALL)
+    if profile_mount is None:
+        raise AssertionError("CLI profile mount-point resolver not found")
+    require(profile_mount.group(0), r"mount_point\[0\]\s*=\s*profile->slot", "drive-letter slots map to mount-point strings")
+    require(profile_mount.group(0), r"mount_point\[1\]\s*=\s*L':'", "drive-letter slots map with a colon")
+    require(profile_mount.group(0), r"RDMountPoint", "folder profiles use their configured mount point")
+    status_all = re.search(r"static BOOL status_all_command\(.*?\n\}", cli, re.DOTALL)
+    if status_all is None:
+        raise AssertionError("CLI all-profile status command not found")
+    require(status_all.group(0), r"load_registry_config", "all-profile status enumerates configured profiles")
+    require(status_all.group(0), r"print_unavailable_status_json", "JSON Lines includes configured profiles without live telemetry")
+    require(cli, r'\\"telemetryAvailable\\"', "CLI status JSON distinguishes live and unavailable mappings")
+    require(cli, r'\\"profileSlot\\"', "all-profile JSON Lines identifies the registry profile slot")
+    compact_json = re.search(r"static void wbuf_compact_json\(.*?\n\}", cli, re.DOTALL)
+    if compact_json is None:
+        raise AssertionError("compact JSON writer not found")
+    require(compact_json.group(0), r"in_string", "JSON compaction preserves whitespace inside strings")
+    require(compact_json.group(0), r"escaped", "JSON compaction handles escaped quotes and backslashes")
+    require(cli, r"wbuf_compact_json\(&output\)[\s\S]*?wbuf_char\(&output,\s*L'\\n'\)", "each JSON Lines status record is newline terminated")
     json_writer = re.search(r"static BOOL write_status_json_stdout\(.*?\n\}", cli, re.DOTALL)
     if json_writer is None:
         raise AssertionError("CLI UTF-8 status JSON writer not found")
