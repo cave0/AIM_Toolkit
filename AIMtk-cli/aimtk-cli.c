@@ -5,6 +5,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "..\inc\telemetry.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -1161,6 +1162,268 @@ backup_failed:
     return FALSE;
 }
 
+static BOOL read_live_telemetry(LPCWSTR mount_point,
+    AIMTK_RAMDISK_TELEMETRY *snapshot, DWORD *error_out)
+{
+    WCHAR mapping_name[64];
+    HANDLE mapping = NULL;
+    const AIMTK_RAMDISK_TELEMETRY *view = NULL;
+    LONG before, after;
+    DWORD error = ERROR_SUCCESS;
+    int attempt;
+    BOOL stable = FALSE;
+
+    if (!mount_point || !mount_point[0] || wcslen(mount_point) >= MAX_PATH || !snapshot) {
+        error = ERROR_INVALID_PARAMETER;
+        goto cleanup;
+    }
+
+    AimtkTelemetryMappingName(mount_point, mapping_name, _countof(mapping_name));
+    mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, mapping_name);
+    if (!mapping) {
+        error = GetLastError();
+        goto cleanup;
+    }
+
+    view = (const AIMTK_RAMDISK_TELEMETRY*)MapViewOfFile(
+        mapping, FILE_MAP_READ, 0, 0, sizeof(*snapshot));
+    if (!view) {
+        error = GetLastError();
+        goto cleanup;
+    }
+
+    /* Read the same seqlock snapshot contract used by RamDiskUI. */
+    for (attempt = 0; attempt < 8; ++attempt) {
+        before = view->sequence;
+        if (before & 1) continue;
+        MemoryBarrier();
+        CopyMemory(snapshot, (const void*)view, sizeof(*snapshot));
+        MemoryBarrier();
+        after = view->sequence;
+        if (before != after || (after & 1)) continue;
+        if (snapshot->magic != AIMTK_TELEMETRY_MAGIC ||
+            snapshot->version != AIMTK_TELEMETRY_VERSION ||
+            snapshot->struct_size < sizeof(*snapshot)) {
+            error = ERROR_REVISION_MISMATCH;
+            goto cleanup;
+        }
+        stable = TRUE;
+        break;
+    }
+
+    if (!stable) error = ERROR_RETRY;
+
+cleanup:
+    if (view) UnmapViewOfFile(view);
+    if (mapping) CloseHandle(mapping);
+    if (error_out) *error_out = error;
+    return stable;
+}
+
+static LPCWSTR telemetry_state_name(DWORD state)
+{
+    switch (state) {
+    case AIMTK_TELEMETRY_STATE_INITIALIZING: return L"initializing";
+    case AIMTK_TELEMETRY_STATE_RUNNING: return L"running";
+    case AIMTK_TELEMETRY_STATE_FAILED: return L"failed";
+    default: return L"unknown";
+    }
+}
+
+static LPCWSTR telemetry_allocation_name(DWORD method)
+{
+    switch (method) {
+    case 1: return L"AWE physical";
+    case 2: return L"large pages";
+    default: return L"virtual memory";
+    }
+}
+
+static LPCWSTR telemetry_reclamation_name(DWORD method)
+{
+    switch (method) {
+    case 1: return L"TRIM / UNMAP";
+    case 2: return L"background cleanup";
+    default: return L"none";
+    }
+}
+
+static void wbuf_u64(WBUF *buffer, ULONGLONG value)
+{
+    WCHAR number[32];
+    _snwprintf(number, _countof(number) - 1, L"%llu", (unsigned long long)value);
+    number[_countof(number) - 1] = 0;
+    wbuf_text(buffer, number);
+}
+
+static void wbuf_percent(WBUF *buffer, ULONGLONG part, ULONGLONG total)
+{
+    WCHAR number[32];
+    double percent;
+    if (!total) {
+        wbuf_text(buffer, L"null");
+        return;
+    }
+    percent = ((double)part * 100.0) / (double)total;
+    _snwprintf(number, _countof(number) - 1, L"%.2f", percent);
+    number[_countof(number) - 1] = 0;
+    wbuf_text(buffer, number);
+}
+
+static BOOL print_live_status_json(LPCWSTR mount_point,
+    const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms)
+{
+    WBUF output = {0};
+    ULONGLONG system_available = snapshot->system_available_bytes;
+    ULONGLONG system_used;
+    if (system_available > snapshot->system_total_bytes)
+        system_available = snapshot->system_total_bytes;
+    system_used = snapshot->system_total_bytes - system_available;
+
+    wbuf_text(&output, L"{\n  \"mountPoint\": ");
+    wbuf_json_string(&output, mount_point);
+    wbuf_text(&output, L",\n  \"state\": ");
+    wbuf_json_string(&output, telemetry_state_name(snapshot->state));
+    wbuf_text(&output, L",\n  \"processId\": ");
+    wbuf_number(&output, snapshot->process_id);
+    wbuf_text(&output, L",\n  \"sampleAgeMs\": ");
+    wbuf_u64(&output, age_ms);
+    wbuf_text(&output, L",\n  \"telemetryStale\": ");
+    wbuf_text(&output, age_ms > 2500 ? L"true" : L"false");
+    wbuf_text(&output, L",\n  \"diskCapacityBytes\": ");
+    wbuf_u64(&output, snapshot->disk_size_bytes);
+    wbuf_text(&output, L",\n  \"allocatedBackingBytes\": ");
+    wbuf_u64(&output, snapshot->allocated_bytes);
+    wbuf_text(&output, L",\n  \"backingUtilizationPercent\": ");
+    wbuf_percent(&output, snapshot->allocated_bytes, snapshot->disk_size_bytes);
+    wbuf_text(&output, L",\n  \"systemTotalBytes\": ");
+    wbuf_u64(&output, snapshot->system_total_bytes);
+    wbuf_text(&output, L",\n  \"systemAvailableBytes\": ");
+    wbuf_u64(&output, snapshot->system_available_bytes);
+    wbuf_text(&output, L",\n  \"systemUsedBytes\": ");
+    wbuf_u64(&output, system_used);
+    wbuf_text(&output, L",\n  \"systemUsedPercent\": ");
+    wbuf_percent(&output, system_used, snapshot->system_total_bytes);
+    wbuf_text(&output, L",\n  \"sessionReadBytes\": ");
+    wbuf_u64(&output, snapshot->read_bytes_total);
+    wbuf_text(&output, L",\n  \"sessionWriteBytes\": ");
+    wbuf_u64(&output, snapshot->write_bytes_total);
+    wbuf_text(&output, L",\n  \"trimReleasedBytes\": ");
+    wbuf_u64(&output, snapshot->trim_reclaimed_bytes);
+    wbuf_text(&output, L",\n  \"zeroWriteReleasedBytes\": ");
+    wbuf_u64(&output, snapshot->other_released_bytes);
+    wbuf_text(&output, L",\n  \"allocationFailures\": ");
+    wbuf_u64(&output, snapshot->allocation_failures);
+    wbuf_text(&output, L",\n  \"lowMemoryWarnings\": ");
+    wbuf_u64(&output, snapshot->low_memory_warnings);
+    wbuf_text(&output, L",\n  \"allocationMethod\": ");
+    wbuf_json_string(&output, telemetry_allocation_name(snapshot->allocation_method));
+    wbuf_text(&output, L",\n  \"reclamationMethod\": ");
+    wbuf_json_string(&output, telemetry_reclamation_name(snapshot->reclamation_method));
+    wbuf_text(&output, L",\n  \"lifetimeStatsAvailable\": ");
+    wbuf_text(&output, snapshot->lifetime_stats_available ? L"true" : L"false");
+    wbuf_text(&output, L",\n  \"lifetimeReadBytes\": ");
+    if (snapshot->lifetime_stats_available) wbuf_u64(&output, snapshot->lifetime_read_bytes);
+    else wbuf_text(&output, L"null");
+    wbuf_text(&output, L",\n  \"lifetimeWriteBytes\": ");
+    if (snapshot->lifetime_stats_available) wbuf_u64(&output, snapshot->lifetime_write_bytes);
+    else wbuf_text(&output, L"null");
+    wbuf_text(&output, L",\n  \"lifetimePeakAllocatedBytes\": ");
+    if (snapshot->lifetime_stats_available) wbuf_u64(&output, snapshot->lifetime_peak_allocated_bytes);
+    else wbuf_text(&output, L"null");
+    wbuf_text(&output, L",\n  \"lifetimeMaxReadBytesPerSec\": ");
+    if (snapshot->lifetime_stats_available) wbuf_u64(&output, snapshot->lifetime_max_read_bytes_per_sec);
+    else wbuf_text(&output, L"null");
+    wbuf_text(&output, L",\n  \"lifetimeMaxWriteBytesPerSec\": ");
+    if (snapshot->lifetime_stats_available) wbuf_u64(&output, snapshot->lifetime_max_write_bytes_per_sec);
+    else wbuf_text(&output, L"null");
+    wbuf_text(&output, L"\n}\n");
+
+    if (output.failed || !output.data) {
+        fwprintf(stderr, L"Out of memory while building telemetry JSON.\n");
+        free(output.data);
+        return FALSE;
+    }
+    wprintf(L"%ls", output.data);
+    free(output.data);
+    return TRUE;
+}
+
+static BOOL print_live_status_human(LPCWSTR mount_point,
+    const AIMTK_RAMDISK_TELEMETRY *snapshot, ULONGLONG age_ms)
+{
+    ULONGLONG system_available = snapshot->system_available_bytes;
+    ULONGLONG system_used;
+    if (system_available > snapshot->system_total_bytes)
+        system_available = snapshot->system_total_bytes;
+    system_used = snapshot->system_total_bytes - system_available;
+
+    wprintf(L"Mount point: %ls\n", mount_point);
+    wprintf(L"State: %ls\n", telemetry_state_name(snapshot->state));
+    wprintf(L"RamDyn process ID: %lu\n", snapshot->process_id);
+    wprintf(L"Telemetry sample age: %llu ms%s\n", (unsigned long long)age_ms,
+        age_ms > 2500 ? L" (stale)" : L"");
+    wprintf(L"Disk capacity: %llu bytes\n", (unsigned long long)snapshot->disk_size_bytes);
+    wprintf(L"Allocated backing: %llu bytes", (unsigned long long)snapshot->allocated_bytes);
+    if (snapshot->disk_size_bytes)
+        wprintf(L" (%.2f%%)", ((double)snapshot->allocated_bytes * 100.0) /
+            (double)snapshot->disk_size_bytes);
+    wprintf(L"\n");
+    wprintf(L"System RAM: %llu used / %llu total bytes; %llu available bytes",
+        (unsigned long long)system_used,
+        (unsigned long long)snapshot->system_total_bytes,
+        (unsigned long long)snapshot->system_available_bytes);
+    if (snapshot->system_total_bytes)
+        wprintf(L" (%.2f%% used)", ((double)system_used * 100.0) /
+            (double)snapshot->system_total_bytes);
+    wprintf(L"\n");
+    wprintf(L"Session I/O: %llu read / %llu written bytes\n",
+        (unsigned long long)snapshot->read_bytes_total,
+        (unsigned long long)snapshot->write_bytes_total);
+    wprintf(L"Memory released: %llu TRIM/UNMAP / %llu zero-write bytes\n",
+        (unsigned long long)snapshot->trim_reclaimed_bytes,
+        (unsigned long long)snapshot->other_released_bytes);
+    wprintf(L"Allocation failures: %llu; low-memory warnings: %llu\n",
+        (unsigned long long)snapshot->allocation_failures,
+        (unsigned long long)snapshot->low_memory_warnings);
+    wprintf(L"Allocation method: %ls; reclamation method: %ls\n",
+        telemetry_allocation_name(snapshot->allocation_method),
+        telemetry_reclamation_name(snapshot->reclamation_method));
+    if (snapshot->lifetime_stats_available) {
+        wprintf(L"Lifetime I/O: %llu read / %llu written bytes\n",
+            (unsigned long long)snapshot->lifetime_read_bytes,
+            (unsigned long long)snapshot->lifetime_write_bytes);
+        wprintf(L"Lifetime peak backing: %llu bytes\n",
+            (unsigned long long)snapshot->lifetime_peak_allocated_bytes);
+        wprintf(L"Lifetime max throughput: %llu read / %llu write bytes/sec\n",
+            (unsigned long long)snapshot->lifetime_max_read_bytes_per_sec,
+            (unsigned long long)snapshot->lifetime_max_write_bytes_per_sec);
+    } else {
+        wprintf(L"Lifetime statistics: unavailable\n");
+    }
+    return TRUE;
+}
+
+static BOOL status_command(LPCWSTR mount_point, BOOL json_output)
+{
+    AIMTK_RAMDISK_TELEMETRY snapshot;
+    ULONGLONG now, age_ms;
+    DWORD error = ERROR_SUCCESS;
+    if (!read_live_telemetry(mount_point, &snapshot, &error)) {
+        fwprintf(stderr,
+            L"Cannot read telemetry for '%ls' (Windows error %lu). "
+            L"Check the mount-point spelling and confirm its RamDyn process is running.\n",
+            mount_point ? mount_point : L"(null)", error);
+        return FALSE;
+    }
+
+    now = GetTickCount64();
+    age_ms = now >= snapshot.last_update_tick_ms ? now - snapshot.last_update_tick_ms : 0;
+    return json_output ?
+        print_live_status_json(mount_point, &snapshot, age_ms) :
+        print_live_status_human(mount_point, &snapshot, age_ms);
+}
+
 static BOOL list_config(void)
 {
     CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
@@ -1199,13 +1462,14 @@ static void usage(void)
     wprintf(L"AIM Toolkit configuration CLI\n\n"
         L"Usage:\n"
         L"  aimtk-cli list\n"
+        L"  aimtk-cli status <mount-point> [--json]\n"
         L"  aimtk-cli export <file.json>\n"
         L"  aimtk-cli validate <file.json>\n"
         L"  aimtk-cli import <file.json>\n\n"
         L"Import merges the supplied defaults/profile values into HKLM\\%ls.\n"
         L"Unspecified settings and profiles are retained. Import requires elevation.\n"
-        L"Only recognized AIM configuration fields are read or written; runtime status\n"
-        L"and telemetry values are excluded. Import does not mount or unmount disks.\n",
+        L"Only recognized AIM configuration fields are read or written; import does not\n"
+        L"mount or unmount disks. status is read-only and reports live telemetry.\n",
         AIMTK_REG_PATH);
 }
 
@@ -1219,6 +1483,12 @@ int wmain(int argc, WCHAR **argv)
     if (!wcscmp(argv[1], L"list")) {
         if (argc != 2) { usage(); return 2; }
         result = list_config();
+    } else if (!_wcsicmp(argv[1], L"status")) {
+        BOOL json_output = FALSE;
+        if (argc == 4 && !_wcsicmp(argv[3], L"--json"))
+            json_output = TRUE;
+        else if (argc != 3) { usage(); return 2; }
+        result = status_command(argv[2], json_output);
     } else if (!wcscmp(argv[1], L"export")) {
         if (argc != 3) { usage(); return 2; }
         result = export_config(argv[2]);
