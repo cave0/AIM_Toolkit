@@ -122,6 +122,12 @@ if (Test-Path -LiteralPath $zipPath) {
 }
 Compress-Archive -LiteralPath $releaseDir -DestinationPath $zipPath -CompressionLevel Optimal
 
+& (Join-Path $PSScriptRoot 'verify-release-zip.ps1') `
+    -ZipPath $zipPath `
+    -ReleaseName $releaseName `
+    -CabPath $cabCopy `
+    -InstallerPath (Join-Path $releaseDir 'install.bat')
+
 Write-Host "Created release cabinet: $cabCopy"
 Write-Host "Created installer ZIP:   $zipPath"
 Write-Host ('CAB listing:' + [Environment]::NewLine + $cabListing)
