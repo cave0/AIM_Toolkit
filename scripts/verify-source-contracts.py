@@ -107,7 +107,7 @@ def main() -> int:
     require(cli, r"RegQueryValueExW", "CLI snapshots existing registry values before import")
     require(cli, r"rolling back earlier writes", "CLI attempts rollback when a registry write fails")
     require(cli, r"RegDeleteValueW", "CLI rollback removes values that did not previously exist")
-    require(cli, r"Unspecified values and profiles are retained", "CLI import is a non-destructive merge")
+    require(cli, r"Unspecified settings and profiles are retained", "CLI import is a non-destructive merge")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
     require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
     require(root_build, r"cd \.\.\\AIMtk-cli[\s\S]*?call comp\.bat -", "local build includes CLI")
