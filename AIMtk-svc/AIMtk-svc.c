@@ -37,6 +37,11 @@ static ULONGLONG sync_files_copied, sync_bytes_copied, sync_files_deleted;
 static DWORD sync_first_error, sync_error_count;
 static BOOL sync_any_error;
 static volatile LONG shutdown_started;
+static CRITICAL_SECTION service_status_lock;
+static BOOL service_status_lock_initialized;
+static volatile LONG service_stop_pending;
+static ULONGLONG service_status_last_checkpoint_tick;
+static BOOL sync_stop_reported;
 static ULONGLONG sync_deadline_tick;
 static BOOL sync_deadline_reported;
 
@@ -56,6 +61,60 @@ static BOOL sync_deadline_expired(void)
 		set_sync_error(ERROR_TIMEOUT);
 	}
 	return TRUE;
+}
+
+
+#define SERVICE_STOP_WAIT_HINT_MS 30000
+#define SERVICE_SHUTDOWN_WAIT_HINT_MS 60000
+#define SERVICE_STATUS_CHECKPOINT_INTERVAL_MS 2000
+
+static BOOL sync_abort_requested(void)
+{
+	if (stop_event && WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) {
+		if (!sync_stop_reported) {
+			sync_stop_reported = TRUE;
+			set_sync_error(ERROR_OPERATION_ABORTED);
+		}
+		return TRUE;
+	}
+	return sync_deadline_expired();
+}
+
+static void service_begin_stop_pending(DWORD wait_hint)
+{
+	if (!SvcStatusHandle || !service_status_lock_initialized) return;
+	EnterCriticalSection(&service_status_lock);
+	if (SvcStatus.dwCurrentState != SERVICE_STOPPED &&
+		SvcStatus.dwCurrentState != SERVICE_STOP_PENDING) {
+		SvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
+		SvcStatus.dwControlsAccepted = 0;
+		SvcStatus.dwWin32ExitCode = NO_ERROR;
+		SvcStatus.dwCheckPoint = 1;
+		SvcStatus.dwWaitHint = wait_hint ? wait_hint : SERVICE_STOP_WAIT_HINT_MS;
+		service_status_last_checkpoint_tick = GetTickCount64();
+		InterlockedExchange(&service_stop_pending, 1);
+		SetServiceStatus(SvcStatusHandle, &SvcStatus);
+	}
+	LeaveCriticalSection(&service_status_lock);
+}
+
+static void service_update_stop_progress(void)
+{
+	ULONGLONG now;
+	if (!SvcStatusHandle ||
+		!InterlockedCompareExchange(&service_stop_pending, 0, 0) ||
+		!service_status_lock_initialized)
+		return;
+	now = GetTickCount64();
+	EnterCriticalSection(&service_status_lock);
+	if (SvcStatus.dwCurrentState == SERVICE_STOP_PENDING &&
+		now - service_status_last_checkpoint_tick >= SERVICE_STATUS_CHECKPOINT_INTERVAL_MS) {
+		SvcStatus.dwCheckPoint++;
+		SvcStatus.dwWaitHint = SERVICE_STOP_WAIT_HINT_MS;
+		service_status_last_checkpoint_tick = now;
+		SetServiceStatus(SvcStatusHandle, &SvcStatus);
+	}
+	LeaveCriticalSection(&service_status_lock);
 }
 
 static void make_disk_value_name(WCHAR *value_name, size_t value_name_count,
@@ -233,7 +292,7 @@ static BOOL copy_file(BOOL is_directory)
 	int attempt, parent_length;
 	WCHAR *last_slash;
 
-	if (sync_deadline_expired()) return FALSE;
+	if (sync_abort_requested()) return FALSE;
 	source_access = GENERIC_READ | ACCESS_SYSTEM_SECURITY;
 	if (!is_directory && (flags & 2)) source_access |= FILE_WRITE_ATTRIBUTES;
 	source_handle = CreateFileW(path_source, source_access,
@@ -302,7 +361,11 @@ static BOOL copy_file(BOOL is_directory)
 	}
 
 	do {
-		if (sync_deadline_expired()) { error = ERROR_TIMEOUT; break; }
+		if (sync_abort_requested()) {
+			error = sync_stop_reported ? ERROR_OPERATION_ABORTED : ERROR_TIMEOUT;
+			error_reported = TRUE;
+			break;
+		}
 		if (!BackupRead(source_handle, buf, DEF_BUFFER_SIZE, &bytes_read, FALSE, TRUE, &read_context)) {
 			error = GetLastError();
 			break;
@@ -311,7 +374,11 @@ static BOOL copy_file(BOOL is_directory)
 			success = TRUE;
 			break;
 		}
-		if (sync_deadline_expired()) { error = ERROR_TIMEOUT; break; }
+		if (sync_abort_requested()) {
+			error = sync_stop_reported ? ERROR_OPERATION_ABORTED : ERROR_TIMEOUT;
+			error_reported = TRUE;
+			break;
+		}
 		if (!BackupWrite(dest_handle, buf, bytes_read, &bytes_written, FALSE, TRUE, &write_context)) {
 			error = GetLastError();
 			break;
@@ -321,6 +388,7 @@ static BOOL copy_file(BOOL is_directory)
 			break;
 		}
 		file_bytes_copied += bytes_written;
+		service_update_stop_progress();
 	} while (TRUE);
 
 	if (read_context && !BackupRead(source_handle, NULL, 0, NULL, TRUE, FALSE, &read_context)) {
@@ -345,9 +413,10 @@ static BOOL copy_file(BOOL is_directory)
 			success = FALSE;
 		}
 	}
-	if (success && sync_deadline_expired()) {
-		error = ERROR_TIMEOUT;
+	if (success && sync_abort_requested()) {
+		error = sync_stop_reported ? ERROR_OPERATION_ABORTED : ERROR_TIMEOUT;
 		success = FALSE;
+		error_reported = TRUE;
 	}
 	if (success && source_basic_ok &&
 		NtSetInformationFile(dest_handle, &iosb, &source_basic, sizeof source_basic,
@@ -359,9 +428,10 @@ static BOOL copy_file(BOOL is_directory)
 		error = GetLastError();
 		success = FALSE;
 	}
-	if (success && sync_deadline_expired()) {
-		error = ERROR_TIMEOUT;
+	if (success && sync_abort_requested()) {
+		error = sync_stop_reported ? ERROR_OPERATION_ABORTED : ERROR_TIMEOUT;
 		success = FALSE;
+		error_reported = TRUE;
 	}
 
 	CloseHandle(dest_handle);
@@ -387,8 +457,7 @@ static BOOL copy_file(BOOL is_directory)
 			sync_files_copied++;
 			sync_bytes_copied += file_bytes_copied;
 		}
-		SvcStatus.dwCheckPoint++;
-		if (SvcStatusHandle) SetServiceStatus(SvcStatusHandle, &SvcStatus);
+		service_update_stop_progress();
 
 		/* Clear Archive only after a successful copy and only when the source
 		   timestamps did not change while it was being copied. */
@@ -412,7 +481,7 @@ static BOOL copy_file(BOOL is_directory)
 					set_sync_error(ERROR_ACCESS_DENIED);
 			}
 		}
-	} else {
+	} else if (!error_reported) {
 		set_sync_error(error ? error : ERROR_GEN_FAILURE);
 		error_reported = TRUE;
 	}
@@ -438,7 +507,7 @@ static void scan_dir_copy(int index_source, int index_dest)
 	DWORD attrib, error;
 	int name_size, i;
 
-	if (sync_deadline_expired()) return;
+	if (sync_abort_requested()) return;
 	*(ULONG*)(path_source + index_source) = '*';
 	if ((fff = FindFirstFileW(path_source, &entry)) == INVALID_HANDLE_VALUE) {
 		error = GetLastError();
@@ -447,7 +516,8 @@ static void scan_dir_copy(int index_source, int index_dest)
 		return;
 	}
 	do {
-		if (sync_deadline_expired()) break;
+		if (sync_abort_requested()) break;
+		service_update_stop_progress();
 		name_size = lstrlenW(entry.cFileName) + 1;
 		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
 			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
@@ -506,8 +576,11 @@ static void scan_dir_copy(int index_source, int index_dest)
 			copy_file(FALSE);
 		}
 	} while (FindNextFileW(fff, &entry));
-	if (!sync_deadline_expired() && GetLastError() != ERROR_NO_MORE_FILES)
-		set_sync_error(GetLastError());
+	{
+		DWORD find_error = GetLastError();
+		if (!sync_abort_requested() && find_error != ERROR_NO_MORE_FILES)
+			set_sync_error(find_error);
+	}
 	FindClose(fff);
 }
 
@@ -519,6 +592,7 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 	BOOL source_exist;
 	int name_size, i;
 
+	if (sync_abort_requested()) return;
 	*(ULONG*)(path_dest + index_dest) = '*';
 	if ((fff = FindFirstFileW(path_dest, &entry)) == INVALID_HANDLE_VALUE) {
 		DWORD error = GetLastError();
@@ -527,6 +601,8 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 		return;
 	}
 	do {
+		if (sync_abort_requested()) break;
+		service_update_stop_progress();
 		name_size = lstrlenW(entry.cFileName) + 1;
 		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
 			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
@@ -556,25 +632,34 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 				scan_dir_delete(index_source + name_size, index_dest + name_size,
 					del_recurs || (source_exist && (source_attrib & FILE_ATTRIBUTE_REPARSE_POINT)));
 			}
+			if (sync_abort_requested()) break;
 			if (del_recurs || !source_exist || !(source_attrib & FILE_ATTRIBUTE_DIRECTORY) ||
 				(!(source_attrib & FILE_ATTRIBUTE_REPARSE_POINT) && (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
 				path_dest[index_dest + name_size - 1] = 0;
+				if (sync_abort_requested()) break;
 				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
 					set_sync_error(GetLastError());
+				if (sync_abort_requested()) break;
 				if (RemoveDirectoryW(path_dest)) sync_files_deleted++;
 				else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
 					set_sync_error(GetLastError());
 			}
 		}
 		else if (del_recurs || !source_exist) {
+			if (sync_abort_requested()) break;
 			if ((entry.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !SetFileAttributesW(path_dest, FILE_ATTRIBUTE_NORMAL))
 				set_sync_error(GetLastError());
+			if (sync_abort_requested()) break;
 			if (DeleteFileW(path_dest)) sync_files_deleted++;
 			else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
 				set_sync_error(GetLastError());
 		}
 	} while (FindNextFileW(fff, &entry));
-	if (GetLastError() != ERROR_NO_MORE_FILES) set_sync_error(GetLastError());
+	{
+		DWORD find_error = GetLastError();
+		if (!sync_abort_requested() && find_error != ERROR_NO_MORE_FILES)
+			set_sync_error(find_error);
+	}
 	FindClose(fff);
 }
 
@@ -604,7 +689,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	}
 	{
 		DWORD wait_result;
-		DWORD wait_ms = mode == SYNC_MODE_PERIODIC ? 5000 : (mode == SYNC_MODE_SLEEP ? 0 : 60000);
+		DWORD wait_ms = (mode == SYNC_MODE_PERIODIC || mode == SYNC_MODE_SHUTDOWN) ? 5000 : (mode == SYNC_MODE_SLEEP ? 0 : 60000);
 		ULONGLONG wait_deadline = GetTickCount64() + 60ULL * 60 * 1000;
 		do {
 			wait_result = WaitForSingleObject(mutex, wait_ms);
@@ -616,6 +701,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 				
 				return overall_error;
 			}
+			if (mode == SYNC_MODE_SHUTDOWN) service_update_stop_progress();
 		} while (GetTickCount64() < wait_deadline);
 		if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
 			CloseHandle(mutex);
@@ -630,6 +716,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	}
 
 	sync_any_error = FALSE;
+	sync_stop_reported = FALSE;
 	sync_first_error = sync_error_count = 0;
 	sync_files_copied = sync_bytes_copied = sync_files_deleted = 0;
 	sync_deadline_tick = mode == SYNC_MODE_SLEEP ? GetTickCount64() + SYNC_SLEEP_BUDGET_MS : 0;
@@ -686,6 +773,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 
 	key_name[1] = L'_';
 	for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
+		if (sync_abort_requested()) break;
 		WCHAR *key_ptr = key_name[0] == wanted_drive ? &key_name[2] : key_name;
 		ULONGLONG now_value_local;
 		BOOL due_periodic;
@@ -957,6 +1045,7 @@ static DWORD WINAPI sleep_sync_thread(LPVOID lpParam)
 		if (wait_result == WAIT_OBJECT_0) return ERROR_SUCCESS;
 		if (wait_result == WAIT_OBJECT_0 + 1) {
 			save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+			if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) return ERROR_SUCCESS;
 			continue;
 		}
 		wait_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE;
@@ -995,6 +1084,8 @@ static DWORD WINAPI periodic_sync_thread(LPVOID lpParam)
 
 		recover_interrupted_syncs();
 		save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_PERIODIC);
+		if (stop_event && WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0)
+			return ERROR_SUCCESS;
 	}
 }
 
@@ -1008,8 +1099,7 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 		{
 			HANDLE thread;
 			if (InterlockedCompareExchange(&shutdown_started, 1, 0) != 0) return NO_ERROR;
-			SvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
-			SetServiceStatus(SvcStatusHandle, &SvcStatus);
+			service_begin_stop_pending(SERVICE_SHUTDOWN_WAIT_HINT_MS);
 			thread = CreateThread(NULL, 0, shutdown_sync_thread, NULL, 0, NULL);
 			if (thread) CloseHandle(thread);
 			else {
@@ -1028,7 +1118,10 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 			return NO_ERROR;
 
 		case SERVICE_CONTROL_STOP:
-			SetEvent(stop_event);
+			if (InterlockedCompareExchange(&shutdown_started, 0, 0)) return NO_ERROR;
+			service_begin_stop_pending(SERVICE_STOP_WAIT_HINT_MS);
+			if (stop_event) SetEvent(stop_event);
+			return NO_ERROR;
 
 		case SERVICE_CONTROL_INTERROGATE:
 			return NO_ERROR;
@@ -1041,14 +1134,17 @@ static DWORD __stdcall HandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpEv
 
 static void service_report_stopped(DWORD error_code)
 {
+	if (service_status_lock_initialized) EnterCriticalSection(&service_status_lock);
 	SvcStatus.dwCurrentState = SERVICE_STOPPED;
 	SvcStatus.dwControlsAccepted = 0;
 	SvcStatus.dwWin32ExitCode = error_code;
 	SvcStatus.dwServiceSpecificExitCode = 0;
 	SvcStatus.dwCheckPoint = 0;
 	SvcStatus.dwWaitHint = 0;
+	InterlockedExchange(&service_stop_pending, 0);
 	if (SvcStatusHandle && !SetServiceStatus(SvcStatusHandle, &SvcStatus) && !error_code)
 		error_code = GetLastError();
+	if (service_status_lock_initialized) LeaveCriticalSection(&service_status_lock);
 	svc_main_exit_code = error_code;
 }
 
@@ -1065,6 +1161,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		return;
 	}
 
+	EnterCriticalSection(&service_status_lock);
 	SvcStatus.dwCurrentState = SERVICE_START_PENDING;
 	SvcStatus.dwControlsAccepted = 0;
 	SvcStatus.dwWin32ExitCode = NO_ERROR;
@@ -1073,8 +1170,9 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 	if (!SetServiceStatus(SvcStatusHandle, &SvcStatus)) {
 		startup_error = GetLastError();
 		if (!startup_error) startup_error = ERROR_GEN_FAILURE;
-		goto startup_failed;
 	}
+	LeaveCriticalSection(&service_status_lock);
+	if (startup_error) goto startup_failed;
 
 	recover_interrupted_syncs();
 	periodic_thread = CreateThread(NULL, 0, periodic_sync_thread, NULL, 0, NULL);
@@ -1090,6 +1188,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 		goto startup_failed;
 	}
 
+	EnterCriticalSection(&service_status_lock);
 	SvcStatus.dwCurrentState = SERVICE_RUNNING;
 	SvcStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN |
 		SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT;
@@ -1099,8 +1198,9 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 	if (!SetServiceStatus(SvcStatusHandle, &SvcStatus)) {
 		startup_error = GetLastError();
 		if (!startup_error) startup_error = ERROR_GEN_FAILURE;
-		goto startup_failed;
 	}
+	LeaveCriticalSection(&service_status_lock);
+	if (startup_error) goto startup_failed;
 
 	worker_wait_handles[0] = stop_event;
 	worker_wait_handles[1] = periodic_thread;
@@ -1139,11 +1239,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 
 	if (startup_error) {
 		/* Wake the surviving worker and make the SCM aware that the service is stopping. */
-		SvcStatus.dwCurrentState = SERVICE_STOP_PENDING;
-		SvcStatus.dwControlsAccepted = 0;
-		SvcStatus.dwCheckPoint = 1;
-		SvcStatus.dwWaitHint = 30000;
-		SetServiceStatus(SvcStatusHandle, &SvcStatus);
+		service_begin_stop_pending(SERVICE_STOP_WAIT_HINT_MS);
 		SetEvent(stop_event);
 	}
 
@@ -1165,6 +1261,7 @@ static void __stdcall SvcMain(DWORD dwArgc, LPTSTR *lpszArgv)
 	return;
 
 startup_failed:
+	service_begin_stop_pending(SERVICE_STOP_WAIT_HINT_MS);
 	/* Do not advertise a partially initialized service. Stop and join any
 	   worker that did start before reporting the startup error to the SCM. */
 	if (stop_event) SetEvent(stop_event);
@@ -1199,11 +1296,17 @@ int __stdcall wWinMain(HINSTANCE hinstance, HINSTANCE hPrevInstance, LPWSTR lpCm
 			if (!sleep_sync_request_event) {
 				exit_code = GetLastError();
 				if (!exit_code) exit_code = ERROR_GEN_FAILURE;
-			} else if (!StartServiceCtrlDispatcher(DispatchTable)) {
-				exit_code = GetLastError();
-				if (!exit_code) exit_code = ERROR_GEN_FAILURE;
-			} else if (svc_main_exit_code != ERROR_SUCCESS) {
-				exit_code = svc_main_exit_code;
+			} else {
+				InitializeCriticalSection(&service_status_lock);
+				service_status_lock_initialized = TRUE;
+				if (!StartServiceCtrlDispatcher(DispatchTable)) {
+					exit_code = GetLastError();
+					if (!exit_code) exit_code = ERROR_GEN_FAILURE;
+				} else if (svc_main_exit_code != ERROR_SUCCESS) {
+					exit_code = svc_main_exit_code;
+				}
+				DeleteCriticalSection(&service_status_lock);
+				service_status_lock_initialized = FALSE;
 			}
 		}
 	}
