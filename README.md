@@ -70,7 +70,7 @@ The `status` command reads live RAM-disk telemetry without modifying disk or con
 
 AIM Toolkit can create a **memory-backed RAM disk without an image file**. In the RamDisk Configuration Tool, choose the drive size and unit, select **exFAT**, choose an allocation unit size (Default, 512 B, 1 KB, 2 KB, 4 KB, 8 KB, 16 KB, 32 KB, or 64 KB), leave the image-file field empty, and enable **Launch at Windows Startup**. The `AIMtkRD` automatic-start service creates and formats the in-memory disk from the saved profile. The selected allocation unit is passed to Windows `format.com`; Windows validates the value against the filesystem and sector size. A 4 KB logical-sector profile cannot use an allocation unit smaller than one sector.
 
-The **Create TEMP/cache folders** option (enabled by default for new profiles) creates these directories on a memory-backed disk:
+The **Create startup folders** option (enabled by default for new profiles) creates every path in the **Configure folders...** editor when an in-memory disk is mounted. Enter one relative path per line; nested folders are created automatically. The default list includes:
 
 ```text
 Temp\User
@@ -78,9 +78,16 @@ Temp\System
 AppDataLocal_Redirects\Microsoft\EdgeCache
 AppDataLocal_Redirects\Thinstall
 AppDataLocal_Redirects\CrashDumps
+AppDataLocal_Redirects\DjVuImager
+AppDataLocal_Redirects\Lege\djvu_temp
+AppDataLocal_Redirects\EBWebView\Crashpad
+GBE\backup
+GBE\output
+AppDataLocal_Redirects\.Icecream Ebook Reader\Bookshelf
+AppDataLocal_Redirects\.Icecream Ebook Reader\Import
 ```
 
-The option is backed by the existing `TempFolder` setting, so existing configuration imports and profiles remain compatible. Folder creation is idempotent and refuses to follow a child reparse point. New profiles default to Quick Format to avoid a full-volume scan on a freshly created RAM disk; an explicitly saved Quick Format setting is preserved.
+The list is stored as the `AutoFolders` string setting, copied into drive/folder profiles, and included in CLI JSON import/export. Existing configurations without this setting use the default list. An explicitly empty list creates no folders. Paths must be relative to the RAM-disk root; absolute paths, drive prefixes, `.`/`..` traversal, reserved DOS device names, invalid Windows characters, and trailing spaces/dots are rejected. The list is bounded to 8191 characters and each path to fewer than 260 characters. Creation is idempotent and refuses to follow existing child reparse points. The checkbox disables folder creation without deleting the saved list.
 
 Creating these directories does **not** redirect `%TEMP%`, `%TMP%`, `%LOCALAPPDATA%`, Edge, Thinstall, or CrashDumps. Configure environment variables, junctions, or application-specific redirection separately. A RAM disk without a persistence/synchronization policy is volatile: its contents disappear when it is removed or the system restarts.
 
