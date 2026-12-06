@@ -547,7 +547,6 @@ static BOOL write_utf8_file(LPCWSTR path, const WBUF *buffer)
     }
     if (!CloseHandle(file)) {
         error = GetLastError();
-        file = INVALID_HANDLE_VALUE;
         goto cleanup;
     }
     file = INVALID_HANDLE_VALUE;
