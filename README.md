@@ -6,6 +6,7 @@ Windows x64 source tree for AIM Toolkit (Arsenal Image Mounter Toolkit), based o
 
 - `RamDyn` — dynamic RAM-disk proxy process.
 - `RamDiskUI` — disk management and monitoring UI.
+- `AIMtk-cli` — first-party command-line configuration listing and JSON import/export.
 - `MountImg` — image mounting UI.
 - `AIMtk-Dlg`, `AIMtk-svc`, and `install` — toolkit UI, service, and installer configuration sources.
 - `inc` — shared headers, including telemetry/control protocol version 4.
@@ -21,7 +22,7 @@ Phase 4 supports online growth only for AIM-created dynamic RAM disks with one M
 
 1. Runs source-contract tests for the shared telemetry ABI and resize control path.
 2. Installs the MSYS2 **MINGW64** toolchain, which targets 64-bit Windows and links against the MSVCRT runtime.
-3. Builds all six toolkit executables and verifies that they are x64 PE files.
+3. Builds all seven toolkit executables and verifies that they are x64 PE files.
 4. Verifies the Win10 x64 driver catalog and checks that the catalog covers the supplied INF and driver payload.
 5. Creates the Windows 10 x64 `files.cab` installer payload and a ZIP containing that cabinet and `install.bat`.
 6. Publishes the executables and release package as a workflow artifact.
@@ -41,6 +42,19 @@ comp_all.bat
 ```
 
 The individual component build scripts are in each component directory.
+
+### Configuration CLI
+
+`aimtk-cli.exe` provides first-party configuration management without launching the GUI:
+
+```powershell
+.\aimtk-cli.exe list
+.\aimtk-cli.exe export .\aimtk-config.json
+.\aimtk-cli.exe validate .\aimtk-config.json
+.\aimtk-cli.exe import .\aimtk-config.json
+```
+
+The JSON file contains the `AIMToolkitConfig` format, version 1, default settings, and per-slot profiles. Drive-letter slots are `A`–`Z`; folder-mount slots are `0`–`9`. Import requires an elevated terminal, validates the complete file before writing, merges only supplied recognized configuration settings, preserves unspecified values and profiles, and rolls back earlier writes if a registry write fails. It does not mount/unmount disks and excludes runtime synchronization status and monitoring telemetry. See `DEVELOPMENT_NOTES_CLI.md` for the schema and safety semantics.
 
 ## Driver dependency and release layout
 
@@ -63,7 +77,7 @@ The CI packaging script creates:
 - `out/release/files.cab` — cabinet payload.
 - `out/release/AIMtkYYYYMMDD.zip` — folder containing `install.bat` and `files.cab`.
 
-The ZIP and all six built executables are uploaded as the `AIM-Toolkit-Windows10-x64` workflow artifact. The hosted CI runner builds and packages files but does not load the driver or perform live RAM-disk resizing. That requires a dedicated Windows 10 x64 test machine with the matching driver installed and the runtime test matrix in `DEVELOPMENT_NOTES_PHASE4_RESIZE.md`.
+The ZIP and all seven built executables are uploaded as the `AIM-Toolkit-Windows10-x64` workflow artifact. The hosted CI runner builds and packages files but does not load the driver or perform live RAM-disk resizing. That requires a dedicated Windows 10 x64 test machine with the matching driver installed and the runtime test matrix in `DEVELOPMENT_NOTES_PHASE4_RESIZE.md`.
 
 ## Licensing
 
