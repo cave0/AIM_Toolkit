@@ -11,7 +11,7 @@ aimtk-cli.exe is a first-party Windows x64 console utility for inspecting live R
     aimtk-cli validate <file.json>
     aimtk-cli import <file.json>
 
-list shows the global defaults and configured profile slots. status reads the live telemetry mapping for the exact mount-point string used by RamDyn (for a drive-letter disk, use `R:`; for a folder mount, pass its configured path). It reports disk capacity, allocated backing, system memory, session I/O, reclaim counters, allocation method, sample age, and persistent lifetime statistics when available. The optional `--json` switch emits one JSON object for scripts; unavailable lifetime values and undefined percentages are `null`. Status is read-only and does not require configuration writes. export writes UTF-8 JSON. validate parses and validates an import without touching the registry. import requires an elevated terminal.
+list shows the global defaults and configured profile slots. status reads the live telemetry mapping for the exact mount-point string used by RamDyn (for a drive-letter disk, use `R:`; for a folder mount, pass its configured path). It reports disk capacity, allocated backing, system memory, session I/O, reclaim counters, allocation method, sample age, and persistent lifetime statistics when available. The optional `--json` switch emits one JSON object for scripts (UTF-8 when stdout is redirected); unavailable lifetime values and undefined percentages are `null`. Status is read-only and does not require configuration writes. export writes UTF-8 JSON. validate parses and validates an import without touching the registry. import requires an elevated terminal.
 
 ## JSON schema
 
