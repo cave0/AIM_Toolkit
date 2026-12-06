@@ -126,7 +126,7 @@ def main() -> int:
     require(cli, r"status <mount-point> \[--json\]", "CLI documents the status command syntax")
     for field in ("backingUtilizationPercent", "systemUsedPercent", "sessionReadBytes",
                   "sessionWriteBytes", "allocationFailures", "lifetimeStatsAvailable"):
-        require(cli, rf'"{field}"', f"CLI JSON status includes {field}")
+        require(cli, rf'\\"{field}\\"', f"CLI JSON status includes {field}")
     require(cli_notes, r"Status is read-only", "CLI documentation states status is read-only")
     require(cli_build, r"-municode", "CLI is built with Unicode console startup")
     require(cli_build, r"-ladvapi32", "CLI links the Windows registry API")
