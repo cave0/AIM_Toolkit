@@ -517,6 +517,7 @@ static void scan_dir_copy(int index_source, int index_dest)
 	}
 	do {
 		if (sync_abort_requested()) break;
+		service_update_stop_progress();
 		name_size = lstrlenW(entry.cFileName) + 1;
 		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
 			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
@@ -574,10 +575,12 @@ static void scan_dir_copy(int index_source, int index_dest)
 		} else if (!(flags & 2) || (entry.dwFileAttributes & FILE_ATTRIBUTE_ARCHIVE)) {
 			copy_file(FALSE);
 		}
-		service_update_stop_progress();
 	} while (FindNextFileW(fff, &entry));
-	if (!sync_abort_requested() && GetLastError() != ERROR_NO_MORE_FILES)
-		set_sync_error(GetLastError());
+	{
+		DWORD find_error = GetLastError();
+		if (!sync_abort_requested() && find_error != ERROR_NO_MORE_FILES)
+			set_sync_error(find_error);
+	}
 	FindClose(fff);
 }
 
@@ -599,6 +602,7 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 	}
 	do {
 		if (sync_abort_requested()) break;
+		service_update_stop_progress();
 		name_size = lstrlenW(entry.cFileName) + 1;
 		if (index_source + name_size > 32765 || index_dest + name_size > 32765) {
 			set_sync_error(ERROR_FILENAME_EXCED_RANGE);
@@ -645,7 +649,6 @@ static void scan_dir_delete(int index_source, int index_dest, BOOL del_recurs)
 			else if (GetLastError() != ERROR_PATH_NOT_FOUND && GetLastError() != ERROR_FILE_NOT_FOUND)
 				set_sync_error(GetLastError());
 		}
-		service_update_stop_progress();
 	} while (FindNextFileW(fff, &entry));
 	{
 		DWORD find_error = GetLastError();
@@ -1035,7 +1038,7 @@ static DWORD WINAPI sleep_sync_thread(LPVOID lpParam)
 		wait_result = WaitForMultipleObjects(2, wait_handles, FALSE, INFINITE);
 		if (wait_result == WAIT_OBJECT_0) return ERROR_SUCCESS;
 		if (wait_result == WAIT_OBJECT_0 + 1) {
-				save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
+			save_ramdisk((LPVOID)(ULONG_PTR)SYNC_MODE_SLEEP);
 			if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) return ERROR_SUCCESS;
 			continue;
 		}
