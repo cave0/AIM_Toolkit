@@ -420,17 +420,18 @@ static BOOL write_utf8_file(LPCWSTR path, const WBUF *buffer)
 
 static BOOL export_config(LPCWSTR path)
 {
-    CONFIG config;
+    CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
     WBUF buffer = {0};
     DWORD i;
-    if (!load_registry_config(&config)) return FALSE;
+    if (!config) return FALSE;
+    if (!load_registry_config(config)) { free(config); return FALSE; }
     wbuf_text(&buffer, L"{\n  \"format\": ");
     wbuf_json_string(&buffer, JSON_FORMAT);
     wbuf_text(&buffer, L",\n  \"version\": 1,\n  \"defaults\": ");
-    serialize_settings(&buffer, config.defaults, config.default_count);
+    serialize_settings(&buffer, config->defaults, config->default_count);
     wbuf_text(&buffer, L",\n  \"profiles\": [");
-    for (i = 0; i < config.profile_count; ++i) {
-        PROFILE *profile = &config.profiles[i];
+    for (i = 0; i < config->profile_count; ++i) {
+        PROFILE *profile = &config->profiles[i];
         if (i) wbuf_char(&buffer, L',');
         wbuf_text(&buffer, L"\n    {\"slot\": ");
         {
@@ -441,20 +442,23 @@ static BOOL export_config(LPCWSTR path)
         serialize_settings(&buffer, profile->settings, profile->count);
         wbuf_char(&buffer, L'}');
     }
-    if (config.profile_count) wbuf_char(&buffer, L'\n');
+    if (config->profile_count) wbuf_char(&buffer, L'\n');
     wbuf_text(&buffer, L"  ]\n}\n");
     if (buffer.failed) {
         fwprintf(stderr, L"Out of memory while building JSON document.\n");
         free(buffer.data);
+        free(config);
         return FALSE;
     }
     if (!write_utf8_file(path, &buffer)) {
         free(buffer.data);
+        free(config);
         return FALSE;
     }
     free(buffer.data);
     wprintf(L"Exported %lu defaults and %lu profile(s) to %ls.\n",
-        config.default_count, config.profile_count, path);
+        config->default_count, config->profile_count, path);
+    free(config);
     return TRUE;
 }
 
@@ -987,11 +991,15 @@ cleanup:
 
 static BOOL validate_config_file(LPCWSTR path)
 {
-    CONFIG config;
-    if (!parse_config_file(path, &config)) return FALSE;
-    wprintf(L"Valid AIM Toolkit configuration: %lu default setting(s), %lu profile(s).\n",
-        config.default_count, config.profile_count);
-    return TRUE;
+    CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
+    BOOL valid;
+    if (!config) return FALSE;
+    valid = parse_config_file(path, config);
+    if (valid)
+        wprintf(L"Valid AIM Toolkit configuration: %lu default setting(s), %lu profile(s).\n",
+            config->default_count, config->profile_count);
+    free(config);
+    return valid;
 }
 
 static BOOL append_write_item(WRITE_ITEM *items, DWORD *count, LPCWSTR value_name,
@@ -1053,7 +1061,7 @@ static void free_write_items(WRITE_ITEM *items, DWORD count)
 
 static BOOL import_config(LPCWSTR path)
 {
-    CONFIG config;
+    CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
     WRITE_ITEM *items;
     DWORD count = 0, i, j, applied = 0;
     WCHAR name[96];
@@ -1061,24 +1069,26 @@ static BOOL import_config(LPCWSTR path)
     LONG error;
     BOOL rollback_ok = TRUE;
 
-    if (!parse_config_file(path, &config)) return FALSE;
+    if (!config) return FALSE;
+    if (!parse_config_file(path, config)) { free(config); return FALSE; }
     items = (WRITE_ITEM*)calloc(MAX_CHANGES, sizeof(WRITE_ITEM));
-    if (!items) return FALSE;
+    if (!items) { free(config); return FALSE; }
 
     error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, AIMTK_REG_PATH, 0, NULL,
         REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL);
     if (error != ERROR_SUCCESS) {
         fwprintf(stderr, L"Cannot open configuration registry key (error %ld). Run from an elevated terminal.\n", error);
         free(items);
+        free(config);
         return FALSE;
     }
 
     /* Snapshot every target value before the first write, so backup failures are harmless. */
-    for (i = 0; i < config.default_count; ++i)
-        if (!append_write_item(items, &count, config.defaults[i].name,
-            &config.defaults[i], key)) goto backup_failed;
-    for (i = 0; i < config.profile_count; ++i) {
-        PROFILE *profile = &config.profiles[i];
+    for (i = 0; i < config->default_count; ++i)
+        if (!append_write_item(items, &count, config->defaults[i].name,
+            &config->defaults[i], key)) goto backup_failed;
+    for (i = 0; i < config->profile_count; ++i) {
+        PROFILE *profile = &config->profiles[i];
         for (j = 0; j < profile->count; ++j) {
             _snwprintf(name, _countof(name), L"%lc_%ls", profile->slot, profile->settings[j].name);
             name[_countof(name) - 1] = 0;
@@ -1112,6 +1122,7 @@ static BOOL import_config(LPCWSTR path)
         free_write_items(items, count);
         free(items);
         RegCloseKey(key);
+        free(config);
         return FALSE;
     }
 
@@ -1119,10 +1130,11 @@ static BOOL import_config(LPCWSTR path)
     if (error != ERROR_SUCCESS)
         fwprintf(stderr, L"Warning: registry accepted the import but flush returned error %ld.\n", error);
     wprintf(L"Imported %lu setting(s) across defaults and %lu profile(s). Unspecified values were retained.\n",
-        count, config.profile_count);
+        count, config->profile_count);
     free_write_items(items, count);
     free(items);
     RegCloseKey(key);
+    free(config);
     return TRUE;
 
 backup_failed:
@@ -1130,18 +1142,20 @@ backup_failed:
     free_write_items(items, count);
     free(items);
     RegCloseKey(key);
+    free(config);
     return FALSE;
 }
 
 static BOOL list_config(void)
 {
-    CONFIG config;
+    CONFIG *config = (CONFIG*)calloc(1, sizeof(CONFIG));
     DWORD i, j;
-    if (!load_registry_config(&config)) return FALSE;
-    wprintf(L"Defaults: %lu setting(s)\n", config.default_count);
-    wprintf(L"Profiles: %lu\n", config.profile_count);
-    for (i = 0; i < config.profile_count; ++i) {
-        PROFILE *profile = &config.profiles[i];
+    if (!config) return FALSE;
+    if (!load_registry_config(config)) { free(config); return FALSE; }
+    wprintf(L"Defaults: %lu setting(s)\n", config->default_count);
+    wprintf(L"Profiles: %lu\n", config->profile_count);
+    for (i = 0; i < config->profile_count; ++i) {
+        PROFILE *profile = &config->profiles[i];
         const WCHAR *mount = NULL;
         const WCHAR *label = NULL;
         DWORD size = 0, unit = 1;
@@ -1161,6 +1175,7 @@ static BOOL list_config(void)
                 profile->slot, label ? L" — " : "", label ? label : L"", size,
                 unit == 0 ? L"KB" : unit == 1 ? L"MB" : L"GB", profile->count);
     }
+    free(config);
     return TRUE;
 }
 
