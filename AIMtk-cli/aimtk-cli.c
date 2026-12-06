@@ -21,6 +21,7 @@
 #define JSON_VERSION 1UL
 #define MAX_JSON_BYTES (1024UL * 1024UL)
 #define MAX_TOKENS 32768
+#define MAX_JSON_DEPTH 64
 #define MAX_PROFILES 36
 #define MAX_FIELDS 32
 #define MAX_STRING_CHARS 512
@@ -476,6 +477,10 @@ static void skip_space(JSON_PARSER *parser)
 static int new_token(JSON_PARSER *parser, JSON_TYPE type, int start, int parent)
 {
     JSON_TOKEN *token;
+    if (parent >= 0 && parser->tokens[parent].depth >= MAX_JSON_DEPTH) {
+        wcscpy(parser->error, L"JSON nesting exceeds the supported depth");
+        return -1;
+    }
     if (parser->count >= parser->capacity) {
         wcscpy(parser->error, L"JSON document contains too many tokens");
         return -1;
@@ -971,8 +976,9 @@ static BOOL parse_config_file(LPCWSTR path, CONFIG *config)
         }
         profile = &config->profiles[config->profile_count];
         profile->slot = slot_text[0];
-        if (!parse_settings_object(&parser, settings_token, profile->settings, &profile->count, TRUE)) {
-            fwprintf(stderr, L"Invalid settings for profile '%lc'.\n", profile->slot);
+        if (!parse_settings_object(&parser, settings_token, profile->settings, &profile->count, TRUE) ||
+            !profile->count) {
+            fwprintf(stderr, L"Invalid or empty settings for profile '%lc'.\n", profile->slot);
             goto cleanup;
         }
         ++config->profile_count;
