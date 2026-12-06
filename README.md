@@ -8,7 +8,7 @@ Windows x64 source tree for AIM Toolkit (Arsenal Image Mounter Toolkit), based o
 - `RamDiskUI` — disk management and monitoring UI.
 - `MountImg` — image mounting UI.
 - `AIMtk-Dlg`, `AIMtk-svc`, and `install` — toolkit UI, service, and installer configuration sources.
-- `inc` — shared headers, including telemetry/control protocol version 3.
+- `inc` — shared headers, including telemetry/control protocol version 4.
 - `DEVELOPMENT_NOTES_*.md` — implementation notes for monitoring, persistence, NUMA placement, and live resizing.
 
 Phase 4 supports online growth only for AIM-created dynamic RAM disks with one MBR partition formatted as NTFS. It does not support image-backed disks, GPT, multiple partitions, non-NTFS filesystems, or shrinking. Read `DEVELOPMENT_NOTES_PHASE4_RESIZE.md` before testing or deploying it.
