@@ -689,6 +689,16 @@ static BOOL decode_string(const JSON_PARSER *parser, int token_index, WCHAR *out
         if (ch == 0) return FALSE;
         output[out++] = ch;
     }
+    {
+        size_t j;
+        for (j = 0; j < out; ++j) {
+            if (output[j] >= 0xD800 && output[j] <= 0xDBFF) {
+                if (j + 1 >= out || output[j + 1] < 0xDC00 || output[j + 1] > 0xDFFF)
+                    return FALSE;
+                ++j;
+            } else if (output[j] >= 0xDC00 && output[j] <= 0xDFFF) return FALSE;
+        }
+    }
     output[out] = 0;
     return TRUE;
 }
@@ -751,8 +761,11 @@ static BOOL token_uint32(const JSON_PARSER *parser, int index, DWORD *value)
     for (i = token->start; i < token->end; ++i) {
         WCHAR ch = parser->text[i];
         if (ch < L'0' || ch > L'9') return FALSE;
-        number = number * 10 + (ch - L'0');
-        if (number > 0xFFFFFFFFULL) return FALSE;
+        {
+            ULONGLONG digit = (ULONGLONG)(ch - L'0');
+            if (number > (0xFFFFFFFFULL - digit) / 10ULL) return FALSE;
+            number = number * 10ULL + digit;
+        }
     }
     *value = (DWORD)number;
     return TRUE;
@@ -1006,11 +1019,15 @@ static BOOL append_write_item(WRITE_ITEM *items, DWORD *count, LPCWSTR value_nam
     result = RegQueryValueExW(key, value_name, NULL, &old_type, NULL, &old_size);
     if (result == ERROR_SUCCESS) {
         item->old_data = (BYTE*)malloc(old_size ? old_size : 1);
-        if (!item->old_data) return FALSE;
+        if (!item->old_data) { free(item->new_data); item->new_data = NULL; return FALSE; }
         item->old_size = old_size;
         result = RegQueryValueExW(key, value_name, NULL, &item->old_type,
             item->old_data, &item->old_size);
-        if (result != ERROR_SUCCESS) return FALSE;
+        if (result != ERROR_SUCCESS) {
+            free(item->new_data); item->new_data = NULL;
+            free(item->old_data); item->old_data = NULL;
+            return FALSE;
+        }
         item->old_exists = TRUE;
     } else if (result == ERROR_FILE_NOT_FOUND) {
         item->old_exists = FALSE;
