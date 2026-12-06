@@ -243,7 +243,7 @@ static BOOL load_registry_config(CONFIG *config)
     ZeroMemory(config, sizeof(*config));
     error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, AIMTK_REG_PATH, 0, KEY_QUERY_VALUE, &key);
     if (error != ERROR_SUCCESS) {
-        fwprintf(stderr, L"Cannot open HKLM\\%s (Windows error %ld).\n", AIMTK_REG_PATH, error);
+        fwprintf(stderr, L"Cannot open HKLM\\%ls (Windows error %ld).\n", AIMTK_REG_PATH, error);
         return FALSE;
     }
 
@@ -251,7 +251,7 @@ static BOOL load_registry_config(CONFIG *config)
         SETTING value;
         int result = registry_read_setting(key, g_fields[i].name, &value);
         if (result < 0) {
-            fwprintf(stderr, L"Unexpected registry type or data for '%s'. Export aborted.\n", g_fields[i].name);
+            fwprintf(stderr, L"Unexpected registry type or data for '%ls'. Export aborted.\n", g_fields[i].name);
             RegCloseKey(key);
             return FALSE;
         }
@@ -267,12 +267,12 @@ static BOOL load_registry_config(CONFIG *config)
         for (j = 0; j < FIELD_COUNT; ++j) {
             SETTING value;
             if (!profile_field_allowed(g_fields[j].name)) continue;
-            _snwprintf(name, _countof(name), L"%c_%s", slot, g_fields[j].name);
+            _snwprintf(name, _countof(name), L"%lc_%ls", slot, g_fields[j].name);
             name[_countof(name) - 1] = 0;
             {
                 int result = registry_read_setting(key, name, &value);
                 if (result < 0) {
-                    fwprintf(stderr, L"Unexpected registry type or data for '%s'. Export aborted.\n", name);
+                    fwprintf(stderr, L"Unexpected registry type or data for '%ls'. Export aborted.\n", name);
                     RegCloseKey(key);
                     return FALSE;
                 }
@@ -410,7 +410,7 @@ static BOOL write_utf8_file(LPCWSTR path, const WBUF *buffer)
         result = WriteFile(file, utf8, (DWORD)bytes, &written, NULL) && written == (DWORD)bytes;
         if (!result) fwprintf(stderr, L"Failed writing JSON file (Windows error %lu).\n", GetLastError());
         CloseHandle(file);
-    } else fwprintf(stderr, L"Cannot create '%s' (Windows error %lu).\n", path, GetLastError());
+    } else fwprintf(stderr, L"Cannot create '%ls' (Windows error %lu).\n", path, GetLastError());
     free(utf8);
     return result;
 }
@@ -450,7 +450,7 @@ static BOOL export_config(LPCWSTR path)
         return FALSE;
     }
     free(buffer.data);
-    wprintf(L"Exported %lu defaults and %lu profile(s) to %s.\n",
+    wprintf(L"Exported %lu defaults and %lu profile(s) to %ls.\n",
         config.default_count, config.profile_count, path);
     return TRUE;
 }
@@ -789,17 +789,17 @@ static BOOL parse_settings_object(const JSON_PARSER *parser, int object,
             return FALSE;
         field = find_field(name);
         if (!field || (profile_settings && !profile_field_allowed(name))) {
-            fwprintf(stderr, L"Unknown configuration field '%s'.\n", name);
+            fwprintf(stderr, L"Unknown configuration field '%ls'.\n", name);
             return FALSE;
         }
         is_string = parser->tokens[value].type == JT_STRING;
         if (field->type == REG_SZ) {
             if (!is_string || !decode_string(parser, value, string_value, _countof(string_value))) {
-                fwprintf(stderr, L"Field '%s' must be a JSON string within its length limit.\n", name);
+                fwprintf(stderr, L"Field '%ls' must be a JSON string within its length limit.\n", name);
                 return FALSE;
             }
             if (!add_setting(settings, count, name, TRUE, 0, string_value)) {
-                fwprintf(stderr, L"Invalid or duplicate field '%s'.\n", name);
+                fwprintf(stderr, L"Invalid or duplicate field '%ls'.\n", name);
                 return FALSE;
             }
         } else {
@@ -812,15 +812,15 @@ static BOOL parse_settings_object(const JSON_PARSER *parser, int object,
                 }
                 number = (DWORD)drive[0];
             } else if (!token_uint32(parser, value, &number)) {
-                fwprintf(stderr, L"Field '%s' must be a 32-bit unsigned integer.\n", name);
+                fwprintf(stderr, L"Field '%ls' must be a 32-bit unsigned integer.\n", name);
                 return FALSE;
             }
             if (!validate_number(name, number)) {
-                fwprintf(stderr, L"Field '%s' has an out-of-range value.\n", name);
+                fwprintf(stderr, L"Field '%ls' has an out-of-range value.\n", name);
                 return FALSE;
             }
             if (!add_setting(settings, count, name, FALSE, number, NULL)) {
-                fwprintf(stderr, L"Invalid or duplicate field '%s'.\n", name);
+                fwprintf(stderr, L"Invalid or duplicate field '%ls'.\n", name);
                 return FALSE;
             }
         }
@@ -840,7 +840,7 @@ static BOOL read_json_file(LPCWSTR path, WCHAR **text, size_t *length)
     file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) {
-        fwprintf(stderr, L"Cannot open '%s' (Windows error %lu).\n", path, GetLastError());
+        fwprintf(stderr, L"Cannot open '%ls' (Windows error %lu).\n", path, GetLastError());
         return FALSE;
     }
     if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
@@ -907,7 +907,7 @@ static BOOL parse_config_file(LPCWSTR path, CONFIG *config)
     if (!parser.tokens) { free(text); return FALSE; }
 
     if (!parse_value(&parser, -1, &root)) {
-        fwprintf(stderr, L"JSON parse error: %s.\n", parser.error);
+        fwprintf(stderr, L"JSON parse error: %ls.\n", parser.error);
         goto cleanup;
     }
     skip_space(&parser);
@@ -957,14 +957,14 @@ static BOOL parse_config_file(LPCWSTR path, CONFIG *config)
             DWORD i;
             for (i = 0; i < config->profile_count; ++i)
                 if (config->profiles[i].slot == slot_text[0]) {
-                    fwprintf(stderr, L"Duplicate profile slot '%c'.\n", slot_text[0]);
+                    fwprintf(stderr, L"Duplicate profile slot '%lc'.\n", slot_text[0]);
                     goto cleanup;
                 }
         }
         profile = &config->profiles[config->profile_count];
         profile->slot = slot_text[0];
         if (!parse_settings_object(&parser, settings_token, profile->settings, &profile->count, TRUE)) {
-            fwprintf(stderr, L"Invalid settings for profile '%c'.\n", profile->slot);
+            fwprintf(stderr, L"Invalid settings for profile '%lc'.\n", profile->slot);
             goto cleanup;
         }
         ++config->profile_count;
@@ -1032,7 +1032,7 @@ static BOOL append_write_item(WRITE_ITEM *items, DWORD *count, LPCWSTR value_nam
     } else if (result == ERROR_FILE_NOT_FOUND) {
         item->old_exists = FALSE;
     } else {
-        fwprintf(stderr, L"Cannot inspect existing registry value '%s' (error %ld).\n", value_name, result);
+        fwprintf(stderr, L"Cannot inspect existing registry value '%ls' (error %ld).\n", value_name, result);
         return FALSE;
     }
     ++(*count);
@@ -1077,7 +1077,7 @@ static BOOL import_config(LPCWSTR path)
     for (i = 0; i < config.profile_count; ++i) {
         PROFILE *profile = &config.profiles[i];
         for (j = 0; j < profile->count; ++j) {
-            _snwprintf(name, _countof(name), L"%c_%s", profile->slot, profile->settings[j].name);
+            _snwprintf(name, _countof(name), L"%lc_%ls", profile->slot, profile->settings[j].name);
             name[_countof(name) - 1] = 0;
             if (!append_write_item(items, &count, name, &profile->settings[j], key))
                 goto backup_failed;
@@ -1088,7 +1088,7 @@ static BOOL import_config(LPCWSTR path)
         error = RegSetValueExW(key, items[applied].name, 0, items[applied].type,
             items[applied].new_data, items[applied].new_size);
         if (error != ERROR_SUCCESS) {
-            fwprintf(stderr, L"Import failed at '%s' (error %ld); rolling back earlier writes.\n",
+            fwprintf(stderr, L"Import failed at '%ls' (error %ld); rolling back earlier writes.\n",
                 items[applied].name, error);
             break;
         }
@@ -1100,12 +1100,12 @@ static BOOL import_config(LPCWSTR path)
                 RegSetValueExW(key, item->name, 0, item->old_type, item->old_data, item->old_size) :
                 RegDeleteValueW(key, item->name);
             if (rollback_error != ERROR_SUCCESS && rollback_error != ERROR_FILE_NOT_FOUND) {
-                fwprintf(stderr, L"Rollback failed for '%s' (error %ld).\n", item->name, rollback_error);
+                fwprintf(stderr, L"Rollback failed for '%ls' (error %ld).\n", item->name, rollback_error);
                 rollback_ok = FALSE;
             }
         }
         if (!rollback_ok)
-            fwprintf(stderr, L"WARNING: registry rollback was incomplete; inspect HKLM\\%s.\n", AIMTK_REG_PATH);
+            fwprintf(stderr, L"WARNING: registry rollback was incomplete; inspect HKLM\\%ls.\n", AIMTK_REG_PATH);
         free_write_items(items, count);
         free(items);
         RegCloseKey(key);
@@ -1150,11 +1150,11 @@ static BOOL list_config(void)
             else if (!_wcsicmp(s->name, L"Unit")) unit = s->number;
         }
         if (profile->slot >= L'0' && profile->slot <= L'9')
-            wprintf(L"  [%c] folder mount point: %s%s%s (%lu setting(s))\n",
+            wprintf(L"  [%lc] folder mount point: %ls%ls%ls (%lu setting(s))\n",
                 profile->slot, mount ? mount : L"(missing RDMountPoint)",
                 label ? L" — " : L"", label ? label : L"", profile->count);
         else
-            wprintf(L"  [%c] drive-letter profile%s%s; configured size %lu %s (%lu setting(s))\n",
+            wprintf(L"  [%lc] drive-letter profile%ls%ls; configured size %lu %ls (%lu setting(s))\n",
                 profile->slot, label ? L" — " : "", label ? label : L"", size,
                 unit == 0 ? L"KB" : unit == 1 ? L"MB" : L"GB", profile->count);
     }
