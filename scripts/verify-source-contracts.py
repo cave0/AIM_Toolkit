@@ -73,9 +73,9 @@ def main() -> int:
         "service requires an exact REG_DWORD VolumeID before volume identity comparison")
     require(service, r'read_profile_dword\(key, key_ptr, &status_value\);[\s\S]*?status_value == SYNC_STATUS_RUNNING',
         "interrupted-sync recovery validates stored status as an exact DWORD")
-    if re.search(r"RegQueryValueExW\\(reg_key, L\"WantedDrive\", NULL, NULL", service):
+    if re.search(r'RegQueryValueExW\(reg_key, L"WantedDrive", NULL, NULL', service):
         raise AssertionError("service must not read WantedDrive without registry type/size validation")
-    if re.search(r"RegQueryValueExW\\(reg_key, key_ptr, NULL, NULL, \\(BYTE\\*\\)&reg_volume_id", service):
+    if re.search(r'RegQueryValueExW\(reg_key, key_ptr, NULL, NULL, \(BYTE\*\)&reg_volume_id', service):
         raise AssertionError("service must not read VolumeID without registry type/size validation")
 
     require(service, r"static LONG read_profile_reg_sz\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_SZ \|\| bytes < sizeof\(WCHAR\) \|\|[\s\S]*?bytes % sizeof\(WCHAR\)[\s\S]*?value_out\[chars - 1\] != 0 \|\| lstrlenW\(value_out\) != chars - 1",
