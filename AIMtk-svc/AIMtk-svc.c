@@ -144,18 +144,14 @@ static LONG set_disk_dword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR
 	return set_disk_value(key, disk_key, wanted_drive, suffix, REG_DWORD, &value, sizeof value);
 }
 
-static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
-	DWORD default_value, DWORD *value_out)
+static LONG read_profile_dword(HKEY key, LPCWSTR value_name, DWORD *value_out)
 {
-	DWORD candidate = default_value, type = 0, size = sizeof candidate;
+	DWORD candidate = 0, type = 0, size = sizeof candidate;
 	LONG result;
 
 	if (!key || !value_name || !value_out)
 		return ERROR_INVALID_PARAMETER;
-	*value_out = default_value;
 	result = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)&candidate, &size);
-	if (result == ERROR_FILE_NOT_FOUND)
-		return ERROR_SUCCESS;
 	if (result != ERROR_SUCCESS)
 		return result;
 	if (type != REG_DWORD || size != sizeof candidate)
@@ -163,6 +159,41 @@ static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
 	*value_out = candidate;
 	return ERROR_SUCCESS;
 }
+
+static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
+	DWORD default_value, DWORD *value_out)
+{
+	DWORD candidate;
+	LONG result;
+
+	if (!value_out)
+		return ERROR_INVALID_PARAMETER;
+	*value_out = default_value;
+	result = read_profile_dword(key, value_name, &candidate);
+	if (result == ERROR_FILE_NOT_FOUND)
+		return ERROR_SUCCESS;
+	if (result != ERROR_SUCCESS)
+		return result;
+	*value_out = candidate;
+	return ERROR_SUCCESS;
+}
+
+static LONG read_wanted_drive(HKEY key, DWORD *wanted_drive_out)
+{
+	DWORD wanted_drive;
+	LONG result;
+
+	if (!wanted_drive_out)
+		return ERROR_INVALID_PARAMETER;
+	result = read_optional_profile_dword(key, L"WantedDrive", 'R', &wanted_drive);
+	if (result != ERROR_SUCCESS)
+		return result;
+	if (wanted_drive < 'A' || wanted_drive > 'Z')
+		return ERROR_INVALID_DATA;
+	*wanted_drive_out = wanted_drive;
+	return ERROR_SUCCESS;
+}
+
 
 static LONG read_profile_reg_sz(HKEY key, LPCWSTR value_name,
 	LPWSTR value_out, SIZE_T cch_value_out)
@@ -885,8 +916,12 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 			goto stop;
 		}
 	}
-	data_size = sizeof wanted_drive;
-	RegQueryValueExW(reg_key, L"WantedDrive", NULL, NULL, (BYTE*)&wanted_drive, &data_size);
+	value_result = read_wanted_drive(reg_key, &wanted_drive);
+	if (value_result != ERROR_SUCCESS) {
+		overall_error = (DWORD)value_result;
+		RegCloseKey(reg_key);
+		goto stop;
+	}
 
 	key_name[1] = L'_';
 	for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
@@ -960,16 +995,17 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		disk_error = FALSE;
 		lstrcpyW(&key_name[2], L"SyncStatus");
 		stored_status = 0;
-		data_size = sizeof stored_status;
-		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&stored_status, &data_size);
+		value_result = read_optional_profile_dword(reg_key, key_ptr, 0, &stored_status);
+		if (value_result != ERROR_SUCCESS)
+			set_sync_error((DWORD)value_result);
 		if (!write_disk_sync_running_status(reg_key, key_name[0], wanted_drive,
 				stored_status, now_value_local))
 			set_sync_error(ERROR_WRITE_FAULT);
 
 		lstrcpyW(&key_name[2], L"VolumeID");
-		data_size = sizeof reg_volume_id;
-		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&reg_volume_id, &data_size) != ERROR_SUCCESS) {
-			set_sync_error(ERROR_INVALID_DATA);
+		value_result = read_profile_dword(reg_key, key_ptr, &reg_volume_id);
+		if (value_result != ERROR_SUCCESS) {
+			set_sync_error((DWORD)value_result);
 			goto disk_finished;
 		}
 
@@ -1138,7 +1174,7 @@ static void recover_interrupted_syncs(void)
 {
 	HANDLE mutex;
 	HKEY key;
-	DWORD wanted_drive = 'R', data_size, status;
+	DWORD wanted_drive = 'R';
 	WCHAR key_name[64];
 	int wait_result;
 
@@ -1151,20 +1187,17 @@ static void recover_interrupted_syncs(void)
 	}
 	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\AIM-tk", 0,
 		KEY_QUERY_VALUE | KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
-		data_size = sizeof wanted_drive;
-		RegQueryValueExW(key, L"WantedDrive", NULL, NULL, (BYTE*)&wanted_drive, &data_size);
-		key_name[1] = L'_';
-		for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
-			WCHAR *key_ptr = key_name[0] == wanted_drive ? &key_name[2] : key_name;
-			DWORD generation = 0, generation_error = ERROR_SUCCESS;
-			BOOL generation_odd = read_disk_sync_generation(key, key_name[0],
-				wanted_drive, &generation, &generation_error) && (generation & 1);
-			lstrcpyW(&key_name[2], L"SyncStatus");
-			status = 0;
-			data_size = sizeof status;
-			if ((RegQueryValueExW(key, key_ptr, NULL, NULL, (BYTE*)&status, &data_size) == ERROR_SUCCESS &&
-					status == SYNC_STATUS_RUNNING) || generation_odd) {
-				recover_disk_sync_status(key, key_name[0], wanted_drive);
+		if (read_wanted_drive(key, &wanted_drive) == ERROR_SUCCESS) {
+			key_name[1] = L'_';
+			for (key_name[0] = L'0'; key_name[0] <= L'Z'; key_name[0] == L'9' ? key_name[0] = L'A' : key_name[0]++) {
+				WCHAR *key_ptr = key_name[0] == wanted_drive ? &key_name[2] : key_name;
+				DWORD generation = 0, generation_error = ERROR_SUCCESS;
+				DWORD status_value = 0;
+				BOOL generation_odd = read_disk_sync_generation(key, key_name[0],
+					wanted_drive, &generation, &generation_error) && (generation & 1);
+				LONG status_result = read_profile_dword(key, key_ptr, &status_value);
+				if ((status_result == ERROR_SUCCESS && status_value == SYNC_STATUS_RUNNING) || generation_odd)
+					recover_disk_sync_status(key, key_name[0], wanted_drive);
 			}
 		}
 		RegCloseKey(key);
