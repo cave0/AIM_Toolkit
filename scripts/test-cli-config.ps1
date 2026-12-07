@@ -204,6 +204,10 @@ try {
         Invoke-NumberValueCase -Name ("NUMA sentinel {0}" -f $numaSentinel) -Field 'NumaNode' -Value $numaSentinel -ShouldPass $true
     }
 
+    Invoke-NumberValueCase -Name 'SyncFlags empty mask' -Field 'SyncFlags' -Value 0 -ShouldPass $true
+
+    Invoke-NumberValueCase -Name 'SyncFlags all assigned bits' -Field 'SyncFlags' -Value 31 -ShouldPass $true
+
     foreach ($interval in @(0, 5, 15, 30, 60)) {
         Invoke-NumberValueCase -Name ("sync interval {0}" -f $interval) -Field 'SyncInterval' -Value $interval -ShouldPass $true
     }
@@ -220,7 +224,9 @@ try {
         @{ Name = 'invalid FileSystem=512'; Field = 'FileSystem'; Value = 512 },
         @{ Name = 'invalid SectorSize=1024'; Field = 'SectorSize'; Value = 1024 },
         @{ Name = 'invalid NumaNode=65536'; Field = 'NumaNode'; Value = 65536 },
-        @{ Name = 'invalid SyncInterval=10'; Field = 'SyncInterval'; Value = 10 }
+        @{ Name = 'invalid SyncFlags unknown bit'; Field = 'SyncFlags'; Value = 32 },
+                @{ Name = 'invalid SyncFlags high bits'; Field = 'SyncFlags'; Value = 4294967295 },
+                @{ Name = 'invalid SyncInterval=10'; Field = 'SyncInterval'; Value = 10 }
     )) {
         Invoke-NumberValueCase -Name $case.Name -Field $case.Field -Value ([ulong]$case.Value) -ShouldPass $false
     }
