@@ -90,6 +90,7 @@ def main() -> int:
     require(cli, r"object_has_only", "CLI rejects unrecognized schema properties")
     require(cli, r"Duplicate profile slot", "CLI rejects duplicate profile slots")
     require(cli, r"validate_number", "CLI validates numeric field ranges")
+    require(cli, r'if \(!_wcsicmp\(name, L"SyncFlags"\)\) return \(value & ~0x1FUL\) == 0;', "CLI rejects unassigned synchronization flag bits")
     require(cli, r"profile_field_allowed", "CLI limits per-profile settings to fields used by the UI")
     require(cli, r"return value <= 2;", "CLI validates three-way allocation selectors")
     require(cli, r"value >= 12 && value <= 30", "CLI enforces supported allocation block-size range")
@@ -115,6 +116,7 @@ def main() -> int:
                  "unsupported format version", "numeric range violation", "uint32 overflow",
                  "wrong setting type", "all numeric lower boundaries", "all numeric upper boundaries",
                  "escaped Unicode surrogate pair",
+                 "SyncFlags empty mask", "SyncFlags all assigned bits",
                  "maximum Label length", "Label over limit", "maximum SyncExcluded length",
                  "SyncExcluded over limit", "maximum RDMountPoint length", "RDMountPoint over limit",
                  "maximum ImageFile length", "ImageFile over limit",
@@ -122,7 +124,7 @@ def main() -> int:
                  "invalid Unit=3", "invalid Cluster=9", "invalid BlockSize=11", "invalid BlockSize=31",
                  "invalid DynMethod=3", "invalid Awealloc=3", "invalid Dynamic=2",
                  "invalid FileSystem=4", "invalid FileSystem=512", "invalid SectorSize=1024",
-                 "invalid NumaNode=65536", "invalid SyncInterval=10",
+                 "invalid NumaNode=65536", "invalid SyncFlags unknown bit", "invalid SyncFlags high bits", "invalid SyncInterval=10",
                  "fractional setting value rejected", "boolean setting value rejected",
                  "leading zero integer rejected", "negative integer rejected",
                  "WantedDrive lowercase rejected", "duplicate profile slot", "invalid UTF-8 bytes",

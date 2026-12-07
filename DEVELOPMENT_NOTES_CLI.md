@@ -26,7 +26,7 @@ The service stores status under unprefixed `Sync...` value names for the drive l
 
 The format identifier is AIMToolkitConfig, version 1. It contains a defaults object and a profiles array. The example file at examples/aimtk-config.example.json demonstrates a drive-letter profile and a folder-mount profile.
 
-Each setting uses its actual AIM registry field name. DWORD values are JSON unsigned 32-bit integers, except WantedDrive, which is a single uppercase drive-letter string. String values remain JSON strings. FileSystem is the packed FS_DATA DWORD: low byte selects NTFS (0), FAT (1), FAT32 (2), or exFAT (3); the next byte is 1 for NTFS compression. For example, 256 is NTFS with compression enabled.
+Each setting uses its actual AIM registry field name. DWORD values are JSON unsigned 32-bit integers, except WantedDrive, which is a single uppercase drive-letter string. String values remain JSON strings. FileSystem is the packed FS_DATA DWORD: low byte selects NTFS (0), FAT (1), FAT32 (2), or exFAT (3); the next byte is 1 for NTFS compression. For example, 256 is NTFS with compression enabled. `SyncFlags` is a bitmask and accepts only its currently assigned low five bits (0x00–0x1F); unknown bits are rejected.
 
 Profile slots mirror the existing registry layout:
 - A–Z are drive-letter profile prefixes such as R_DriveSize.
