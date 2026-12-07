@@ -180,7 +180,7 @@ static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
 
 static LONG read_wanted_drive(HKEY key, DWORD *wanted_drive_out)
 {
-	DWORD wanted_drive = 'R';
+	DWORD wanted_drive;
 	LONG result;
 
 	if (!wanted_drive_out)
@@ -1174,7 +1174,7 @@ static void recover_interrupted_syncs(void)
 {
 	HANDLE mutex;
 	HKEY key;
-	DWORD wanted_drive = 'R', data_size, status;
+	DWORD wanted_drive = 'R';
 	WCHAR key_name[64];
 	int wait_result;
 
