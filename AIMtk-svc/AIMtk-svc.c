@@ -181,17 +181,19 @@ static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
 static LONG read_wanted_drive(HKEY key, DWORD *wanted_drive_out)
 {
 	DWORD wanted_drive = 'R';
-	LONG result = read_optional_profile_dword(key, L"WantedDrive", 'R', &wanted_drive);
+	LONG result;
 
+	if (!wanted_drive_out)
+		return ERROR_INVALID_PARAMETER;
+	result = read_optional_profile_dword(key, L"WantedDrive", 'R', &wanted_drive);
 	if (result != ERROR_SUCCESS)
 		return result;
 	if (wanted_drive < 'A' || wanted_drive > 'Z')
 		return ERROR_INVALID_DATA;
-	if (!wanted_drive_out)
-		return ERROR_INVALID_PARAMETER;
 	*wanted_drive_out = wanted_drive;
 	return ERROR_SUCCESS;
 }
+
 
 static LONG read_profile_reg_sz(HKEY key, LPCWSTR value_name,
 	LPWSTR value_out, SIZE_T cch_value_out)
@@ -993,8 +995,9 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		disk_error = FALSE;
 		lstrcpyW(&key_name[2], L"SyncStatus");
 		stored_status = 0;
-		data_size = sizeof stored_status;
-		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&stored_status, &data_size);
+		value_result = read_optional_profile_dword(reg_key, key_ptr, 0, &stored_status);
+		if (value_result != ERROR_SUCCESS)
+			set_sync_error((DWORD)value_result);
 		if (!write_disk_sync_running_status(reg_key, key_name[0], wanted_drive,
 				stored_status, now_value_local))
 			set_sync_error(ERROR_WRITE_FAULT);
