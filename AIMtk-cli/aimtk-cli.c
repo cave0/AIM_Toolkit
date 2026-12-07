@@ -197,6 +197,7 @@ static BOOL validate_number(LPCWSTR name, DWORD value)
         return value == 512 || value == 4096;
     if (!_wcsicmp(name, L"NumaNode"))
         return value == 0xFFFFFFFFUL || value == 0xFFFFFFFEUL || value <= 0xFFFFUL;
+    if (!_wcsicmp(name, L"SyncFlags")) return (value & ~0x1FUL) == 0;
     if (!_wcsicmp(name, L"SyncInterval"))
         return value == 0 || value == 5 || value == 15 || value == 30 || value == 60;
     return TRUE;
