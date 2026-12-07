@@ -63,7 +63,7 @@ def main() -> int:
     if re.search(r"RegQueryValueExW\(reg_key, key_ptr, NULL, NULL, \(BYTE\*\)&(?:flags|sync_interval)", service):
         raise AssertionError("service must not read SyncFlags or SyncInterval without registry type/size validation")
 
-    require(service, r"static LONG read_profile_reg_sz\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_SZ \|\| bytes < sizeof\(WCHAR\),[\s\S]*?bytes % sizeof\(WCHAR\)[\s\S]*?value_out\[chars - 1\] != 0 \|\| lstrlenW\(value_out\) != chars - 1",
+    require(service, r"static LONG read_profile_reg_sz\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_SZ \|\| bytes < sizeof\(WCHAR\) \|\|[\s\S]*?bytes % sizeof\(WCHAR\)[\s\S]*?value_out\[chars - 1\] != 0 \|\| lstrlenW\(value_out\) != chars - 1",
         "service accepts only bounded, terminated REG_SZ strings without embedded NULs")
     require(service, r'read_profile_reg_sz\(reg_key, key_ptr, image_file, _countof\(image_file\)\);[\s\S]*?value_result == ERROR_FILE_NOT_FOUND',
         "service validates ImageFile before using it as a synchronization destination")
