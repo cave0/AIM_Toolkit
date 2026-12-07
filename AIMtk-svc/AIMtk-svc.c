@@ -178,6 +178,41 @@ static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
 	return ERROR_SUCCESS;
 }
 
+static LONG read_profile_qword(HKEY key, LPCWSTR value_name, ULONGLONG *value_out)
+{
+	ULONGLONG candidate = 0;
+	DWORD type = 0, size = sizeof candidate;
+	LONG result;
+
+	if (!key || !value_name || !value_out)
+		return ERROR_INVALID_PARAMETER;
+	result = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)&candidate, &size);
+	if (result != ERROR_SUCCESS)
+		return result;
+	if (type != REG_QWORD || size != sizeof candidate)
+		return ERROR_INVALID_DATA;
+	*value_out = candidate;
+	return ERROR_SUCCESS;
+}
+
+static LONG read_optional_profile_qword(HKEY key, LPCWSTR value_name,
+	ULONGLONG default_value, ULONGLONG *value_out)
+{
+	ULONGLONG candidate;
+	LONG result;
+
+	if (!value_out)
+		return ERROR_INVALID_PARAMETER;
+	*value_out = default_value;
+	result = read_profile_qword(key, value_name, &candidate);
+	if (result == ERROR_FILE_NOT_FOUND)
+		return ERROR_SUCCESS;
+	if (result != ERROR_SUCCESS)
+		return result;
+	*value_out = candidate;
+	return ERROR_SUCCESS;
+}
+
 static LONG read_wanted_drive(HKEY key, DWORD *wanted_drive_out)
 {
 	DWORD wanted_drive;
@@ -814,7 +849,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 {
 	HMODULE h_aimapi = NULL;
 	HKEY reg_key;
-	DWORD wanted_drive = 'R', drive_mask, data_size, attrib, sync_interval, stored_status;
+	DWORD wanted_drive = 'R', drive_mask, attrib, sync_interval, stored_status;
 	DWORD reg_volume_id, volume_id, create_flags = IMSCSI_TYPE_FILE | IMSCSI_DEVICE_TYPE_HD;
 	LONG value_result;
 	DWORD mode = (DWORD)(ULONG_PTR)lpParam;
@@ -978,10 +1013,13 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		due_periodic = TRUE;
 		if (mode == SYNC_MODE_PERIODIC) {
 			ULONGLONG interval_ticks = (ULONGLONG)sync_interval * 60 * 10000000ULL;
-			last_success = 0;
 			lstrcpyW(&key_name[2], L"SyncLastSuccess");
-			data_size = sizeof last_success;
-			RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&last_success, &data_size);
+			value_result = read_optional_profile_qword(reg_key, key_ptr, 0, &last_success);
+			if (value_result != ERROR_SUCCESS) {
+				set_sync_error((DWORD)value_result);
+				if (!overall_error) overall_error = (DWORD)value_result;
+				continue;
+			}
 			if (last_success && now_value_local >= last_success &&
 				now_value_local - last_success < interval_ticks) due_periodic = FALSE;
 		}
