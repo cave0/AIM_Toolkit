@@ -164,6 +164,30 @@ static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
 	return ERROR_SUCCESS;
 }
 
+static LONG read_profile_reg_sz(HKEY key, LPCWSTR value_name,
+	LPWSTR value_out, SIZE_T cch_value_out)
+{
+	DWORD type = 0, bytes;
+	SIZE_T chars;
+	LONG result;
+
+	if (!key || !value_name || !value_out || !cch_value_out ||
+		cch_value_out > MAXDWORD / sizeof(WCHAR))
+		return ERROR_INVALID_PARAMETER;
+	value_out[0] = 0;
+	bytes = (DWORD)(cch_value_out * sizeof(WCHAR));
+	result = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)value_out, &bytes);
+	if (result != ERROR_SUCCESS)
+		return result;
+	if (type != REG_SZ || bytes < sizeof(WCHAR) ||
+		bytes > cch_value_out * sizeof(WCHAR) || bytes % sizeof(WCHAR))
+		return ERROR_INVALID_DATA;
+	chars = bytes / sizeof(WCHAR);
+	if (value_out[chars - 1] != 0 || lstrlenW(value_out) != chars - 1)
+		return ERROR_INVALID_DATA;
+	return ERROR_SUCCESS;
+}
+
 static LONG set_disk_qword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, ULONGLONG value)
 {
 	return set_disk_value(key, disk_key, wanted_drive, suffix, REG_QWORD, &value, sizeof value);
@@ -872,10 +896,15 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		BOOL due_periodic;
 
 		lstrcpyW(&key_name[2], L"ImageFile");
-		data_size = sizeof image_file;
-		ZeroMemory(image_file, sizeof image_file);
-		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)image_file, &data_size) != ERROR_SUCCESS || !image_file[0]) continue;
-		image_file[_countof(image_file) - 1] = 0;
+		value_result = read_profile_reg_sz(reg_key, key_ptr, image_file, _countof(image_file));
+		if (value_result == ERROR_FILE_NOT_FOUND ||
+			(value_result == ERROR_SUCCESS && !image_file[0]))
+			continue;
+		if (value_result != ERROR_SUCCESS) {
+			set_sync_error((DWORD)value_result);
+			if (!overall_error) overall_error = (DWORD)value_result;
+			continue;
+		}
 		if (mode == SYNC_MODE_SLEEP && sync_deadline_expired()) { overall_error = ERROR_TIMEOUT; break; }
 
 		lstrcpyW(&key_name[2], L"SyncFlags");
@@ -947,14 +976,15 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		// Source volume
 		if (key_name[0] <= L'9') {
 			lstrcpyW(&key_name[2], L"RDMountPoint");
-			mount_point[0] = 0;
-			data_size = sizeof mount_point;
-			RegQueryValueExW(reg_key, key_name, NULL, NULL, (BYTE*)mount_point, &data_size);
+			value_result = read_profile_reg_sz(reg_key, key_name, mount_point, _countof(mount_point));
+			if (value_result != ERROR_SUCCESS) {
+				set_sync_error((DWORD)value_result);
+				goto disk_finished;
+			}
 			if (!mount_point[0]) {
 				set_sync_error(ERROR_INVALID_NAME);
 				goto disk_finished;
 			}
-			mount_point[_countof(mount_point) - 1] = 0;
 		} else {
 			mount_point[0] = key_name[0];
 			mount_point[1] = L':';
