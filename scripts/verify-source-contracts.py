@@ -63,6 +63,15 @@ def main() -> int:
     if re.search(r"RegQueryValueExW\(reg_key, key_ptr, NULL, NULL, \(BYTE\*\)&(?:flags|sync_interval)", service):
         raise AssertionError("service must not read SyncFlags or SyncInterval without registry type/size validation")
 
+    require(service, r"static LONG read_profile_reg_sz\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_SZ \|\| bytes < sizeof\(WCHAR\),[\s\S]*?bytes % sizeof\(WCHAR\)[\s\S]*?value_out\[chars - 1\] != 0 \|\| lstrlenW\(value_out\) != chars - 1",
+        "service accepts only bounded, terminated REG_SZ strings without embedded NULs")
+    require(service, r'read_profile_reg_sz\(reg_key, key_ptr, image_file, _countof\(image_file\)\);[\s\S]*?value_result == ERROR_FILE_NOT_FOUND',
+        "service validates ImageFile before using it as a synchronization destination")
+    require(service, r'read_profile_reg_sz\(reg_key, key_name, mount_point, _countof\(mount_point\)\);[\s\S]*?if \(!mount_point\[0\]\)',
+        "service validates numbered-profile RDMountPoint before querying the source volume")
+    if re.search(r"RegQueryValueExW\(reg_key, (?:key_ptr|key_name), NULL, NULL, \(BYTE\*\)(?:image_file|mount_point)", service):
+        raise AssertionError("service must not read ImageFile or RDMountPoint without REG_SZ validation")
+
     require(telemetry, r"#define\s+AIMTK_TELEMETRY_VERSION\s+4UL", "telemetry ABI version 4")
     for field in ("resize_status", "resize_request_bytes", "resize_error", "resize_supported",
                   "lifetime_read_bytes", "lifetime_write_bytes", "lifetime_peak_allocated_bytes",
