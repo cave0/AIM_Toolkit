@@ -924,7 +924,9 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		if (mode == SYNC_MODE_SHUTDOWN && !(flags & 1)) continue;
 		if (mode == SYNC_MODE_SLEEP && !(flags & SYNC_SLEEP_FLAG)) continue;
 		if (mode == SYNC_MODE_PERIODIC && !sync_interval) continue;
-			lstrcpyW(&key_name[2], L"ImageFile");
+		if (mode == SYNC_MODE_MANUAL && !flags && !sync_interval) continue;
+
+		lstrcpyW(&key_name[2], L"ImageFile");
 		value_result = read_profile_reg_sz(reg_key, key_ptr, image_file, _countof(image_file));
 		if (value_result == ERROR_FILE_NOT_FOUND ||
 			(value_result == ERROR_SUCCESS && !image_file[0]))
