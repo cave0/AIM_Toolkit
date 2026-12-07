@@ -58,10 +58,18 @@ def main() -> int:
         "service accepts required numeric settings only as exact REG_DWORD values")
     require(service, r"static LONG read_optional_profile_dword\(HKEY key, LPCWSTR value_name,[\s\S]*?read_profile_dword\(key, value_name, &candidate\)[\s\S]*?result == ERROR_FILE_NOT_FOUND",
         "service defaults only absent optional DWORD settings")
+    require(service, r"static LONG read_profile_qword\(HKEY key, LPCWSTR value_name, ULONGLONG \*value_out\)[\s\S]*?type != REG_QWORD \|\| size != sizeof candidate",
+        "service accepts synchronization timestamps only as exact REG_QWORD values")
+    require(service, r"static LONG read_optional_profile_qword\(HKEY key, LPCWSTR value_name,[\s\S]*?read_profile_qword\(key, value_name, &candidate\)[\s\S]*?result == ERROR_FILE_NOT_FOUND",
+        "service defaults only an absent optional QWORD timestamp")
     require(service, r'read_optional_profile_dword\(reg_key, key_ptr, 0, &flags\);[\s\S]*?if \(flags & ~0x1FUL\)',
         "service validates the SyncFlags type, size, and assigned-bit mask")
     require(service, r'read_optional_profile_dword\(reg_key, key_ptr, 0, &sync_interval\);[\s\S]*?sync_interval != 0 && sync_interval != 5 && sync_interval != 15 &&[\s\S]*?sync_interval != 30 && sync_interval != 60',
         "service validates the SyncInterval type, size, and supported values")
+    require(service, r'lstrcpyW\(&key_name\[2\], L"SyncLastSuccess"\);[\s\S]*?read_optional_profile_qword\(reg_key, key_ptr, 0, &last_success\);[\s\S]*?if \(value_result != ERROR_SUCCESS\)[\s\S]*?continue;[\s\S]*?if \(last_success && now_value_local >= last_success',
+        "periodic scheduling validates SyncLastSuccess before calculating the next due time")
+    if re.search(r'RegQueryValueExW\(reg_key, key_ptr, NULL, NULL, \(BYTE\*\)&last_success', service):
+        raise AssertionError("service must not read SyncLastSuccess without registry type/size validation")
     if re.search(r"RegQueryValueExW\(reg_key, key_ptr, NULL, NULL, \(BYTE\*\)&(?:flags|sync_interval)", service):
         raise AssertionError("service must not read SyncFlags or SyncInterval without registry type/size validation")
 
