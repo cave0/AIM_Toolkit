@@ -225,8 +225,8 @@ try {
         @{ Name = 'invalid SectorSize=1024'; Field = 'SectorSize'; Value = 1024 },
         @{ Name = 'invalid NumaNode=65536'; Field = 'NumaNode'; Value = 65536 },
         @{ Name = 'invalid SyncFlags unknown bit'; Field = 'SyncFlags'; Value = 32 },
-                @{ Name = 'invalid SyncFlags high bits'; Field = 'SyncFlags'; Value = 4294967295 },
-                @{ Name = 'invalid SyncInterval=10'; Field = 'SyncInterval'; Value = 10 }
+        @{ Name = 'invalid SyncFlags high bits'; Field = 'SyncFlags'; Value = 4294967295 },
+        @{ Name = 'invalid SyncInterval=10'; Field = 'SyncInterval'; Value = 10 }
     )) {
         Invoke-NumberValueCase -Name $case.Name -Field $case.Field -Value ([ulong]$case.Value) -ShouldPass $false
     }
