@@ -65,6 +65,8 @@ def main() -> int:
 
     require(service, r"static LONG read_profile_reg_sz\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_SZ \|\| bytes < sizeof\(WCHAR\) \|\|[\s\S]*?bytes % sizeof\(WCHAR\)[\s\S]*?value_out\[chars - 1\] != 0 \|\| lstrlenW\(value_out\) != chars - 1",
         "service accepts only bounded, terminated REG_SZ strings without embedded NULs")
+    require(service, r'if \(mode == SYNC_MODE_MANUAL && !flags && !sync_interval\) continue;[\s\S]*?read_profile_reg_sz\(reg_key, key_ptr, image_file',
+        "service keeps manual synchronization limited to explicitly enabled profiles")
     require(service, r'read_profile_reg_sz\(reg_key, key_ptr, image_file, _countof\(image_file\)\);[\s\S]*?value_result == ERROR_FILE_NOT_FOUND',
         "service validates ImageFile before using it as a synchronization destination")
     require(service, r'read_profile_reg_sz\(reg_key, key_name, mount_point, _countof\(mount_point\)\);[\s\S]*?if \(!mount_point\[0\]\)',
