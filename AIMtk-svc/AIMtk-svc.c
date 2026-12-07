@@ -144,6 +144,26 @@ static LONG set_disk_dword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR
 	return set_disk_value(key, disk_key, wanted_drive, suffix, REG_DWORD, &value, sizeof value);
 }
 
+static LONG read_optional_profile_dword(HKEY key, LPCWSTR value_name,
+	DWORD default_value, DWORD *value_out)
+{
+	DWORD candidate = default_value, type = 0, size = sizeof candidate;
+	LONG result;
+
+	if (!key || !value_name || !value_out)
+		return ERROR_INVALID_PARAMETER;
+	*value_out = default_value;
+	result = RegQueryValueExW(key, value_name, NULL, &type, (BYTE*)&candidate, &size);
+	if (result == ERROR_FILE_NOT_FOUND)
+		return ERROR_SUCCESS;
+	if (result != ERROR_SUCCESS)
+		return result;
+	if (type != REG_DWORD || size != sizeof candidate)
+		return ERROR_INVALID_DATA;
+	*value_out = candidate;
+	return ERROR_SUCCESS;
+}
+
 static LONG set_disk_qword(HKEY key, WCHAR disk_key, DWORD wanted_drive, LPCWSTR suffix, ULONGLONG value)
 {
 	return set_disk_value(key, disk_key, wanted_drive, suffix, REG_QWORD, &value, sizeof value);
@@ -741,6 +761,7 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 	HKEY reg_key;
 	DWORD wanted_drive = 'R', drive_mask, data_size, attrib, sync_interval, stored_status;
 	DWORD reg_volume_id, volume_id, create_flags = IMSCSI_TYPE_FILE | IMSCSI_DEVICE_TYPE_HD;
+	LONG value_result;
 	DWORD mode = (DWORD)(ULONG_PTR)lpParam;
 	BOOL dest_is_dir, mounted_image, disk_error;
 	WCHAR key_name[64], temp_letter[4];
@@ -850,21 +871,39 @@ static DWORD __stdcall save_ramdisk(LPVOID lpParam)
 		ULONGLONG now_value_local;
 		BOOL due_periodic;
 
-		lstrcpyW(&key_name[2], L"SyncFlags");
-		data_size = sizeof flags;
-		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&flags, &data_size) != ERROR_SUCCESS) flags = 0;
-		if (mode == SYNC_MODE_SLEEP && sync_deadline_expired()) { overall_error = ERROR_TIMEOUT; break; }
-		lstrcpyW(&key_name[2], L"SyncInterval");
-		sync_interval = 0;
-		data_size = sizeof sync_interval;
-		RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)&sync_interval, &data_size);
-		if (sync_interval != 5 && sync_interval != 15 && sync_interval != 30 && sync_interval != 60)
-			sync_interval = 0;
 		lstrcpyW(&key_name[2], L"ImageFile");
 		data_size = sizeof image_file;
 		ZeroMemory(image_file, sizeof image_file);
 		if (RegQueryValueExW(reg_key, key_ptr, NULL, NULL, (BYTE*)image_file, &data_size) != ERROR_SUCCESS || !image_file[0]) continue;
 		image_file[_countof(image_file) - 1] = 0;
+		if (mode == SYNC_MODE_SLEEP && sync_deadline_expired()) { overall_error = ERROR_TIMEOUT; break; }
+
+		lstrcpyW(&key_name[2], L"SyncFlags");
+		value_result = read_optional_profile_dword(reg_key, key_ptr, 0, &flags);
+		if (value_result != ERROR_SUCCESS) {
+			set_sync_error((DWORD)value_result);
+			if (!overall_error) overall_error = (DWORD)value_result;
+			continue;
+		}
+		if (flags & ~0x1FUL) {
+			set_sync_error(ERROR_INVALID_DATA);
+			if (!overall_error) overall_error = ERROR_INVALID_DATA;
+			continue;
+		}
+
+		lstrcpyW(&key_name[2], L"SyncInterval");
+		value_result = read_optional_profile_dword(reg_key, key_ptr, 0, &sync_interval);
+		if (value_result != ERROR_SUCCESS) {
+			set_sync_error((DWORD)value_result);
+			if (!overall_error) overall_error = (DWORD)value_result;
+			continue;
+		}
+		if (sync_interval != 0 && sync_interval != 5 && sync_interval != 15 &&
+			sync_interval != 30 && sync_interval != 60) {
+			set_sync_error(ERROR_INVALID_DATA);
+			if (!overall_error) overall_error = ERROR_INVALID_DATA;
+			continue;
+		}
 		if (mode == SYNC_MODE_SHUTDOWN && !(flags & 1)) continue;
 		if (mode == SYNC_MODE_SLEEP && !(flags & SYNC_SLEEP_FLAG)) continue;
 		if (mode == SYNC_MODE_PERIODIC && !sync_interval) continue;
