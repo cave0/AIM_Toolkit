@@ -54,14 +54,29 @@ def main() -> int:
 
 
     # Service-side registry settings must match the CLI schema and never reuse stale bytes.
-    require(service, r"static LONG read_optional_profile_dword\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_DWORD \|\| size != sizeof candidate",
-        "service accepts optional settings only as exact REG_DWORD values")
+    require(service, r"static LONG read_profile_dword\(HKEY key, LPCWSTR value_name, DWORD \*value_out\)[\s\S]*?type != REG_DWORD \|\| size != sizeof candidate",
+        "service accepts required numeric settings only as exact REG_DWORD values")
+    require(service, r"static LONG read_optional_profile_dword\(HKEY key, LPCWSTR value_name,[\s\S]*?read_profile_dword\(key, value_name, &candidate\)[\s\S]*?result == ERROR_FILE_NOT_FOUND",
+        "service defaults only absent optional DWORD settings")
     require(service, r'read_optional_profile_dword\(reg_key, key_ptr, 0, &flags\);[\s\S]*?if \(flags & ~0x1FUL\)',
         "service validates the SyncFlags type, size, and assigned-bit mask")
     require(service, r'read_optional_profile_dword\(reg_key, key_ptr, 0, &sync_interval\);[\s\S]*?sync_interval != 0 && sync_interval != 5 && sync_interval != 15 &&[\s\S]*?sync_interval != 30 && sync_interval != 60',
         "service validates the SyncInterval type, size, and supported values")
     if re.search(r"RegQueryValueExW\(reg_key, key_ptr, NULL, NULL, \(BYTE\*\)&(?:flags|sync_interval)", service):
         raise AssertionError("service must not read SyncFlags or SyncInterval without registry type/size validation")
+
+    require(service, r"static LONG read_wanted_drive\(HKEY key, DWORD \*wanted_drive_out\)[\s\S]*?read_optional_profile_dword\(key, L\"WantedDrive\", 'R',[ \t]*&wanted_drive\)[\s\S]*?wanted_drive < 'A' \|\| wanted_drive > 'Z'",
+        "service defaults only a missing WantedDrive and rejects invalid drive selectors")
+    require(service, r'value_result = read_wanted_drive\(reg_key, &wanted_drive\);[\s\S]*?RegCloseKey\(reg_key\);[\s\S]*?goto stop;',
+        "service validates WantedDrive before selecting profile registry slots")
+    require(service, r'lstrcpyW\(&key_name\[2\], L\"VolumeID\"\);[\s\S]*?read_profile_dword\(reg_key, key_ptr, &reg_volume_id\);[\s\S]*?goto disk_finished;',
+        "service requires an exact REG_DWORD VolumeID before volume identity comparison")
+    require(service, r'read_profile_dword\(key, key_ptr, &status_value\);[\s\S]*?status_value == SYNC_STATUS_RUNNING',
+        "interrupted-sync recovery validates stored status as an exact DWORD")
+    if re.search(r"RegQueryValueExW\\(reg_key, L\"WantedDrive\", NULL, NULL", service):
+        raise AssertionError("service must not read WantedDrive without registry type/size validation")
+    if re.search(r"RegQueryValueExW\\(reg_key, key_ptr, NULL, NULL, \\(BYTE\\*\\)&reg_volume_id", service):
+        raise AssertionError("service must not read VolumeID without registry type/size validation")
 
     require(service, r"static LONG read_profile_reg_sz\(HKEY key, LPCWSTR value_name,[\s\S]*?type != REG_SZ \|\| bytes < sizeof\(WCHAR\) \|\|[\s\S]*?bytes % sizeof\(WCHAR\)[\s\S]*?value_out\[chars - 1\] != 0 \|\| lstrlenW\(value_out\) != chars - 1",
         "service accepts only bounded, terminated REG_SZ strings without embedded NULs")
